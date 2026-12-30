@@ -59,7 +59,9 @@ export function applyAutocompleteInsert(
   query: AutocompleteQuery,
   insert: string,
 ): string {
-  return `${text.slice(0, query.startIndex)}${insert}${text.slice(query.startIndex + 1 + query.query.length)}`
+  const suffix = text.slice(query.startIndex + 1 + query.query.length)
+  const normalizedSuffix = /[ \t]$/.test(insert) ? suffix.replace(/^[ \t]+/, '') : suffix
+  return `${text.slice(0, query.startIndex)}${insert}${normalizedSuffix}`
 }
 
 export function cycleAutocompleteIndex(current: number, delta: number, length: number): number {

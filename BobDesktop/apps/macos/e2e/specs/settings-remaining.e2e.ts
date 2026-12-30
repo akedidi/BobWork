@@ -41,7 +41,7 @@ describe('Bob Work — réglages restants (langue, notifications, données)', ()
     await $('button=Exporter le diagnostic').click()
     await expect($('div.settings-status*=Diagnostic exporté')).toBeDisplayed({ wait: 8_000 })
     await clickSidebar('Nouveau chat')
-    await expect($('textarea[placeholder="Sur quoi travailler ?"]')).toBeDisplayed()
+    await expect($('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')).toBeDisplayed()
   })
 
   it('rappelle que la clé vit dans le coffre, pas une session', async () => {

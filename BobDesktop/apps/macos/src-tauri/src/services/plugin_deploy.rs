@@ -330,7 +330,12 @@ impl PluginDeployService {
         for entry in std::fs::read_dir(&skills_dir)?.filter_map(Result::ok) {
             let skill_dir = entry.path();
             let marker = skill_dir.join(".bob-work-plugin-id");
-            if std::fs::read_to_string(&marker).ok().as_deref().map(str::trim) != Some(plugin_id) {
+            if std::fs::read_to_string(&marker)
+                .ok()
+                .as_deref()
+                .map(str::trim)
+                != Some(plugin_id)
+            {
                 continue;
             }
             let skill_path = skill_dir.join("SKILL.md");

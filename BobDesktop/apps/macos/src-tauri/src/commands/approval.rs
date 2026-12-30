@@ -13,11 +13,7 @@ use rusqlite::params;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-fn workspace_for_task(
-    app_handle: &AppHandle,
-    db: &Database,
-    task_id: &str,
-) -> Option<PathBuf> {
+fn workspace_for_task(app_handle: &AppHandle, db: &Database, task_id: &str) -> Option<PathBuf> {
     let task = crate::services::task::TaskService::new()
         .get_by_id(db, task_id)
         .ok()
@@ -74,6 +70,7 @@ fn consume_e2e_fail_next_approval() -> bool {
     }
 }
 
+#[cfg(feature = "e2e")]
 fn require_e2e_data_dir() -> Result<std::path::PathBuf, AppError> {
     e2e_data_dir().ok_or_else(|| {
         AppError::ValidationFailed("Cette commande est réservée aux builds E2E.".into())
@@ -81,7 +78,8 @@ fn require_e2e_data_dir() -> Result<std::path::PathBuf, AppError> {
 }
 
 #[tauri::command]
-pub async fn get_pending_approvals(db: State<'_, Database>) -> Result<Vec<Approval>, AppError> {
+pub async fn get_pending_approvals(db: State<'_, Database>, bob_service: State<'_, crate::services::bob::BobService>) -> Result<Vec<Approval>, AppError> {
+    crate::services::bob_acp::expire_orphaned_permissions(&db,&bob_service)?;
     let conn = db.conn.lock().unwrap();
     let mut stmt = conn.prepare(
         "SELECT id, task_id, action_type, human_description, command_or_change,
@@ -153,12 +151,17 @@ pub async fn resolve_approval(
         .unwrap_or_else(|_| ("unknown".into(), "".into(), "unknown".into(), "unknown".into()))
     };
 
+    if action_type.starts_with("acp.") {
+        return crate::services::bob_acp::resolve_permission(&app_handle, &db, &bob_service, &approval_id, &input);
+    }
+
     {
         let conn = db.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE approvals SET decision = ?1, permission_duration = ?2, decided_at = ?3 WHERE id = ?4",
+        let changed = conn.execute(
+            "UPDATE approvals SET decision = ?1, permission_duration = ?2, decided_at = ?3 WHERE id = ?4 AND decision='pending'",
             params![input.decision, input.permission_duration, now, approval_id],
         )?;
+        if changed != 1 { return Err(AppError::ValidationFailed("Cette demande n’est plus active.".into())); }
     }
 
     let permission_group = crate::services::permission_governance::approval_group(&action_type);
@@ -231,11 +234,7 @@ pub async fn resolve_approval(
         } else {
             let _ = bob_service.take_pending_launch(&approval_id);
             if !task_id.is_empty() {
-                let _ = TaskService::new().update_state(
-                    &db,
-                    &task_id,
-                    "cancelled",
-                );
+                let _ = TaskService::new().update_state(&db, &task_id, "cancelled");
                 let _ = TaskService::new().clear_resumable_for_task(&db, &task_id);
                 if let Some(cid) = conversation_id.as_deref() {
                     let locale = match crate::services::settings::SettingsService::new().get(&db) {
@@ -308,8 +307,8 @@ pub async fn resolve_approval(
                     &duration,
                 );
             }
-            let _ = crate::services::task::TaskService::new()
-                .update_state(&db, &task_id, "running");
+            let _ =
+                crate::services::task::TaskService::new().update_state(&db, &task_id, "running");
         } else {
             // Session is usually already cancelled when the permission card
             // appeared (headless stdin cannot wait). Still clear resume state
@@ -383,16 +382,18 @@ pub async fn e2e_seed_approval(
     human_description: Option<String>,
     risk_level: Option<String>,
     command_or_change: Option<String>,
+    conversation_id: Option<String>,
 ) -> Result<Approval, AppError> {
     let _ = require_e2e_data_dir()?;
     let now = Utc::now().to_rfc3339();
     let task_id = format!("task_e2e_{}", uuid::Uuid::new_v4());
+    let objective = human_description.as_deref().unwrap_or("Tâche E2E d’approbation");
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO tasks (id, objective, state, created_at, updated_at)
-             VALUES (?1, ?2, 'awaiting_approval', ?3, ?3)",
-            params![task_id, "Tâche E2E d’approbation", now],
+            "INSERT INTO tasks (id, objective, state, created_at, updated_at, conversation_id)
+             VALUES (?1, ?2, 'awaiting_approval', ?3, ?3, ?4)",
+            params![task_id, objective, now, conversation_id],
         )?;
     }
     let approval = Approval {
@@ -437,6 +438,7 @@ pub async fn e2e_seed_approval(
             ],
         )?;
     }
+    let _ = app_handle.emit("task-updated", &approval.task_id);
     let _ = app_handle.emit("approval-required", &approval);
     crate::services::notify::notify_approval_required(
         &app_handle,
@@ -490,9 +492,7 @@ fn finalize_composer_permission_denial(
         let label =
             crate::services::permission_governance::composer_group_label_fr(permission_group);
         let locale = match crate::services::settings::SettingsService::new().get(db) {
-            Ok(settings) => {
-                crate::services::agent_locale::resolve_app_locale(&settings.language)
-            }
+            Ok(settings) => crate::services::agent_locale::resolve_app_locale(&settings.language),
             Err(_) => crate::services::agent_locale::AppLocale::En,
         };
         post_permission_denied_message(

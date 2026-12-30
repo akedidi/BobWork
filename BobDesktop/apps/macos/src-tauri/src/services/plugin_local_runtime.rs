@@ -57,6 +57,7 @@ pub fn missing_tools(plugin_name: &str, manifest: &Value) -> Vec<MissingLocalToo
     missing
 }
 
+#[cfg(test)]
 pub fn prompt_block(tools: &[MissingLocalTool]) -> Option<String> {
     prompt_block_with_sandbox(tools, false)
 }
@@ -115,7 +116,11 @@ pub fn prompt_block_with_sandbox(tools: &[MissingLocalTool], sandbox: bool) -> O
 
 /// User-facing + agent text when a sandboxed session cannot run a plugin that
 /// declares `externalRuntimes`.
-pub fn external_runtime_sandbox_blocked(plugin_name: &str, runtime_id: &str, detail: &str) -> String {
+pub fn external_runtime_sandbox_blocked(
+    plugin_name: &str,
+    runtime_id: &str,
+    detail: &str,
+) -> String {
     format!(
         "{} Plugin « {} », runtime `{}`. ({})",
         crate::security::terminal_sandbox::sandbox_limit_message(
@@ -270,7 +275,10 @@ fn declared_cli_requirements(plugin_name: &str, manifest: &Value) -> Vec<CliRequ
         .unwrap_or_default();
     for resource in &resources {
         let kind = resource.get("kind").and_then(Value::as_str).unwrap_or("");
-        if !matches!(kind, "stdio-cli" | "bundled-bin" | "host-cli" | "external-runtime") {
+        if !matches!(
+            kind,
+            "stdio-cli" | "bundled-bin" | "host-cli" | "external-runtime"
+        ) {
             continue;
         }
         if resource.get("optional").and_then(Value::as_bool) == Some(true) {
@@ -388,7 +396,10 @@ fn extra_search_paths(manifest: &Value, command: &str) -> Vec<PathBuf> {
             paths.push(PathBuf::from(env_bin));
         }
         for root in [
-            bob_home().join("runtimes").join("external").join("docling-cli"),
+            bob_home()
+                .join("runtimes")
+                .join("external")
+                .join("docling-cli"),
             bob_home().join("runtimes").join("docling"),
         ] {
             if let Ok(entries) = std::fs::read_dir(&root) {
@@ -620,7 +631,8 @@ mod tests {
 
     #[test]
     fn catalog_docling_venv_counts_as_installed() {
-        let root = std::env::temp_dir().join(format!("bob-docling-catalog-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bob-docling-catalog-{}", uuid::Uuid::new_v4()));
         let bin = root.join("runtimes/external/docling-cli/2.123.0/bin/docling");
         std::fs::create_dir_all(bin.parent().unwrap()).expect("dir");
         std::fs::write(&bin, "#!/bin/sh\necho docling 2.123.0\n").expect("bin");
@@ -708,7 +720,8 @@ mod tests {
         assert!(prompt.contains("runtime externe"));
         assert!(prompt.contains("Réglages → Permissions"));
         assert!(!prompt.contains("docling_ensure_runtime"));
-        let blocked = external_runtime_sandbox_blocked("Qiskit", "external.qiskit", "not installed");
+        let blocked =
+            external_runtime_sandbox_blocked("Qiskit", "external.qiskit", "not installed");
         assert!(blocked.contains("runtime externe"));
         assert!(blocked.contains("external.qiskit"));
         assert!(blocked.contains("Réglages → Permissions"));

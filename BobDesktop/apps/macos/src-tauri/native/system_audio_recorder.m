@@ -415,7 +415,12 @@ void bw_audio_recording_start(const char *outputPath, BWAudioCallback callback, 
                 callback(NULL, "Un enregistrement audio est déjà actif.", context);
                 return;
             }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+            // BWSystemAudioIsAvailable performs the macOS 15 runtime guard
+            // without introducing Clang's unavailable linker helper.
             BWActiveRecorder = [[BWSystemAudioRecorder alloc] initWithOutputURL:[NSURL fileURLWithPath:path]];
+#pragma clang diagnostic pop
             [BWActiveRecorder start:callback context:context];
         });
     } else {

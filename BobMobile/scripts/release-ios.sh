@@ -14,6 +14,10 @@ if [[ "$MODE" != "prepare" && "$MODE" != "simulator" && "$MODE" != "archive" && 
   echo "Usage: bash scripts/release-ios.sh [prepare|simulator|archive|unsigned-ipa|verify] [app-path]" >&2
   exit 2
 fi
+if [[ -n "${ENTRY_FILE:-}" && "${ENTRY_FILE}" != "index.ts" ]]; then
+  echo "Refusing a Release build with a non-production entry point." >&2
+  exit 1
+fi
 if [[ -n "${EXPO_PUBLIC_BOB_MOBILE_DEV_SCREEN:-}" || -n "${REACT_NATIVE_PACKAGER_HOSTNAME:-}" ]]; then
   echo "Refusing a Release build with development-only environment variables." >&2
   exit 1
@@ -89,6 +93,7 @@ case "$MODE" in
       clean archive
     APP="$ARCHIVE/Products/Applications/BobMobile.app"
     [[ -d "$APP" ]] || { echo "Unsigned iOS app not found in archive." >&2; exit 1; }
+    node "$SCRIPT_DIR/verify-release-ios.mjs" "$APP" --unsigned
     mkdir -p "$RELEASE_ROOT/ipa/Payload"
     cp -R "$APP" "$RELEASE_ROOT/ipa/Payload/BobMobile.app"
     (

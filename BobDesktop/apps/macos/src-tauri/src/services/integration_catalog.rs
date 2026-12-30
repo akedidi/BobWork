@@ -128,6 +128,7 @@ pub fn web_flow_requires_secret(provider: &str) -> bool {
 }
 
 /// Providers that use a public Client ID + PKCE (no client secret).
+#[cfg(test)]
 pub fn is_pkce_public_client(provider: &str) -> bool {
     matches!(provider, "slack" | "microsoft" | "monday")
 }
@@ -155,6 +156,7 @@ pub fn slack_create_app_url() -> String {
 }
 
 /// Entra registration checklist for the Bob Work Microsoft public client.
+#[cfg(test)]
 pub fn microsoft_app_registration_json() -> &'static str {
     include_str!("../../resources/oauth/microsoft_app_registration.json")
 }

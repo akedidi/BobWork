@@ -1,14 +1,22 @@
 # Bob Work Desktop
 
-**Version:** 0.1.4
+**Version:** 0.1.10
 
 **Status:** functional local desktop application for macOS
 
-**Last updated:** 2026-09-10
+**Last updated:** 2026-12-30
 
 Bob Work is a native desktop application that makes **IBM Bob** capabilities available without requiring users to operate the CLI directly. It uses **Bob Shell 2** as its local agent engine for conversations, projects, tasks, schedules, plugins, skills, MCP integrations, and artifacts.
 
 > Turn a conversation into a project, deliverable, automation, or private plugin, with Bob Shell as the local execution engine.
+
+## Current behavior
+
+The current sources include Bob Shell/ICA execution, explicit task permissions, and durable receipts for work delegated from mobile. The Mac must stay awake, connected, and running Bob Work for delegated execution; quitting interrupts work. Recovery records interrupted work rather than claiming successful completion.
+
+Bot proactive follow-ups have been withdrawn. Startup disables persisted Bot background settings, reminders, notifications, and job watch, pauses Bot agents/responsibilities, and does not register the Bot supervisor or event listeners. Existing conversations remain available in storage. Older Bot design documents describe historical functionality.
+
+The source repository is now published on GitHub.com. The configured signed updater and enterprise release instructions still target GitHub IBM; this source publication does not create a binary release or migrate automatic updates.
 
 ## Contents
 
@@ -43,62 +51,140 @@ The workspace currently ships only the macOS application. Linux and Windows can 
 
 ### Development
 
-| Tool | Recommended version |
-|---|---|
-| Node.js | 22.15 or newer |
-| pnpm | 10.11 or newer |
-| Rust | stable, with Cargo |
-| Git | 2.x |
-| IBM Bob Shell | 2.x, with `bob` on `PATH` |
+| Tool | Supported version | Purpose |
+|---|---|---|
+| Xcode Command Line Tools or Xcode | Current macOS-compatible release | Git, `clang`, `swiftc`, macOS SDK, `xcrun`, `codesign`, and native bridges |
+| Node.js | 24.21 or newer | TypeScript, Vite, Tauri CLI, and build scripts |
+| pnpm | 10.11 or newer | Workspace dependency and script management |
+| Rust and Cargo | Stable | Tauri backend and native tests |
+| Python | 3.10 or newer recommended | Bundled MCP servers, build helpers, Qiskit, and CodeGraph |
+| IBM Bob Shell | 2.x, with `bob` on `PATH` | Local agent engine used through `bob run` |
+| curl, `shasum`, `zip`, and `unzip` | macOS system versions | Verified downloads and packaging |
 
 ### macOS
 
 - macOS 12 Monterey or newer.
-- Xcode Command Line Tools: `xcode-select --install`.
+- Xcode Command Line Tools or full Xcode with an accepted license.
+- Access to `https://github.com/akedidi/BobWork.git`.
+- Network access during dependency installation; runtime archives used by normal builds are committed to the repository.
 - A real `.app` bundle for development notification registration; plain `tauri dev` is not sufficient for every TCC flow.
 - System permissions as needed: Notifications, Accessibility, Automation, Microphone, and Speech Recognition.
 
-## Installation
+## Installation (From Scratch on macOS)
 
-### 1. Clone the repository
+If you have a brand-new macOS computer with only Git installed, follow these steps to bootstrap your development environment from zero:
 
+### 1. Install System Dependencies
+
+1. **Install Apple Command Line Tools**
+    ```bash
+    xcode-select --install
+    ```
+    *(A dialog will appear. Follow the prompts to finish the installation. This provides `clang`, `git`, `codesign`, and macOS SDK capabilities).*
+
+2. **Install Homebrew**
+    ```bash
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    ```
+    *(Follow the "Next steps" output in your terminal to add Homebrew to your PATH).*
+
+3. **Install Node.js & Python**
+    ```bash
+    brew install node python
+    ```
+
+### 2. Install Project Dependencies (pnpm & Rust)
+
+Enable pnpm via Node.js corepack:
 ```bash
-git clone <repository-url>
-cd BobWork/BobDesktop
+corepack enable
+corepack prepare pnpm@10.11.0 --activate
 ```
 
-### 2. Install Bob Shell 2
+Install the stable Rust toolchain:
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source "$HOME/.cargo/env"
+rustup default stable
+```
 
-Check whether Bob Shell is already available:
+Verify the base toolchain:
+```bash
+node --version
+pnpm --version
+rustc --version
+cargo --version
+python3 --version
+```
 
+### 3. Clone and Setup Bob Workspace
+
+```bash
+git clone https://github.com/akedidi/BobWork.git
+cd BobWork/BobDesktop
+pnpm install --frozen-lockfile
+```
+
+### 4. Install Bob Shell 2
+
+Bob Work relies on the IBM Bob Shell. Install the checksum-verifying package:
+```bash
+bash bobshell-install.sh --package-manager pnpm
+```
+
+The script is a first-install bootstrap for the official `@ibm/bob` npm package. For an existing installation, use **Settings → IBM Bob** in Bob Work: it checks the official version, stages a separate installation, verifies it, and keeps the previous executable available for rollback. Updates never replace `.bob` settings, skills, MCP configuration or task history. Versions installed this way are scoped to Bob Work; an external terminal installation is kept intact.
+
+
+Verify your Bob installation:
 ```bash
 which bob
 bob --version
-bob run --help
 ```
 
-If necessary, use the installer provided for your IBM offering:
+The lockfile is authoritative. Use plain `pnpm install` only when intentionally
+changing dependencies and committing the resulting lockfile update.
 
-```bash
-./bobshell-install.sh --help
-./bobshell-install.sh --package-manager pnpm
-```
-
-Bob Work primarily authenticates headless `bob run` sessions through a protected API key supplied as `BOB_API_KEY` or `BOBSHELL_API_KEY`. Interactive `bob chat` login is not the application's primary execution path.
-
-### 3. Install workspace dependencies
-
-```bash
-pnpm install
-```
-
-### 4. Optional local configuration
+### 6. Optional local configuration
 
 ```bash
 cp apps/macos/.env.example apps/macos/.env
 ```
 
 Populate only the OAuth client identifiers and optional development keys you need. Local `.env` files are ignored by Git.
+
+### 7. Validate the installation
+
+```bash
+bob --version
+bob run --help
+pnpm --filter macos run typecheck
+```
+
+The smoke test is optional for UI-only work but is the fastest way to confirm
+that Bob Work can find and invoke the real Bob Shell installation. Run it only
+after providing an API key:
+
+```bash
+export BOB_API_KEY='…'
+pnpm mac:smoke:bob
+```
+
+### Installation paths
+
+The supported installation and build paths are:
+
+| Goal | Command or artifact | Result |
+|---|---|---|
+| Develop with hot reload | `pnpm dev` | Vite + Tauri development process |
+| Install a local development bundle | `pnpm --filter macos run install:dev-app` | `/Applications/Bob Work.app` when permitted |
+| Build a clean Release application | `pnpm mac:release` | Signed `.app` under the Tauri Release bundle directory |
+| Build a distributable disk image | `pnpm mac:dmg` | Architecture-specific `.dmg` under the Tauri Release bundle directory |
+| Install from the enterprise source bundle | Double-click `Install-Bob-Work.command` beside its source archive and signing folder | Installs prerequisites locally when needed, builds, signs, and copies the app to `/Applications` |
+
+The enterprise installer checks or installs Node.js 24.21, pnpm 10.11, stable
+Rust, Python 3, and the Apple developer tools. It preserves existing application
+data. Its package contains a private signing identity and must only be shared
+through approved internal channels.
 
 ## Quick start
 
@@ -148,17 +234,17 @@ pnpm --filter macos run open:test-app
 
 The clean command runs `apps/macos/scripts/release-build-test.sh` (Tauri config `tauri.test.conf.json` with `mainBinaryName: bob-work-test`), then `ensure-test-app.sh` to normalize/sign and copy the bundle into `/Applications`. It is the supported way to certify the latest local changes without overwriting `Bob Work.app`. Identity constants are centralized in `apps/macos/scripts/app-identity.sh` and `apps/macos/src-tauri/src/app_identity.rs`.
 
-Both commands go through `apps/macos/scripts/release-build.sh`. The pipeline:
+Both commands go through `apps/macos/scripts/release-build.sh`. Repeated certified builds fingerprint the app, shared workspace packages, build environment, toolchain versions, resources, and dependency locks before reusing an unchanged certified app. Changed builds reuse Cargo fingerprints and byte-stable frontend outputs while retaining full LTO and bundle verification. Set `BOB_WORK_CLEAN_RELEASE=1` for a clean-room rebuild. The pipeline:
 
 1. Rejects development and E2E environment flags.
 2. Invalidates Cargo artifacts when the compiler, lockfile, build script, or native bridges change.
-3. Removes previous Release and frontend output.
-4. Builds the application from clean inputs.
+3. Reuses unchanged Release and frontend output, or removes it for an explicitly clean build.
+4. Builds the application with full Release optimizations.
 5. Checks npm, Cargo, Tauri, bundle identifier, and application versions.
 6. Rejects source maps, debug libraries, E2E symbols, and stale development assets.
 7. Generates `src-tauri/target/release/bob-work-release-manifest.json` with SHA-256 hashes.
 
-Local Release builds use a stable Apple Development identity when one is available, falling back to Developer ID when configured. The release verifier rejects ad-hoc designated requirements because their changing code identity breaks persisted macOS TCC permissions. GitHub releases use Developer ID signing, Apple notarization, and signed updater artifacts when repository secrets are configured. See [docs/release-macos.md](docs/release-macos.md).
+Local Release builds use a stable Apple Development identity when one is available, falling back to Developer ID when configured. The release verifier rejects ad-hoc designated requirements because their changing code identity breaks persisted macOS TCC permissions. The current GitHub Enterprise release workflow uses an Apple Development/Personal Team identity and cryptographically signed Tauri updater artifacts; it does not claim Apple notarization. See [docs/release-macos.md](docs/release-macos.md).
 
 ## Architecture
 
@@ -278,6 +364,27 @@ Built-in ownership is explicit. Native plugin deployments write built-in markers
 | `plugin_private` | Personal plugin author/user | Deployed with the plugin bundle that declares it | Follows that plugin's lifecycle without changing shared runtimes |
 
 Persisted states are `not_installed`, `installing`, `installed`, `updating`, `broken`, and `removing`.
+
+### What developers install and what Bob Work manages
+
+| Component | Required | Owner | Setup |
+|---|---:|---|---|
+| Bob Shell 2 | Yes | Host | Install with `bobshell-install.sh`; keep `bob` on `PATH` |
+| Python 3.10+ | Yes | Host | Required by local MCP servers and as the base interpreter for managed Python runtimes |
+| ECharts, Plotly, Three.js, Mermaid | Yes | Application bundle | Installed by `pnpm`; no global CLI installation |
+| D2 0.7.1, Mermaid 11.17.1, PlantUML 1.2026.4/C4 | Yes | Shared Diagram Runtime | Archive is committed and materialized automatically |
+| Tectonic 0.17.0 and Pandoc 3.11 | Yes | Shared Document Runtime | Architecture-specific archives are committed and materialized automatically |
+| PDF.js | Yes | Application bundle | Staged and bundled automatically by the Vite build |
+| Qiskit | No | Runtime Manager | Install explicitly from **Settings → Runtimes**; approximately 800 MB and requires Python 3.10+ plus PyPI access |
+| CodeGraph | No | Runtime Manager | Install explicitly when suggested or from **Settings → Runtimes**; requires Python 3.10+ plus PyPI access |
+| Graphviz `dot` | No | Host | Optional fallback for Cloud Architect; the bundled diagram runtime remains primary |
+| Personal plugin dependencies | Depends on plugin | Plugin bundle | Must be declared, versioned, and isolated in the plugin; avoid global package-manager installs |
+
+Normal application installation does not require Homebrew, MacTeX, a global
+Pandoc installation, a global D2 installation, or manually installed frontend
+renderers. Tectonic can download missing TeX support files on first use. Managed
+Qiskit and CodeGraph installations use the trusted Python package index and can
+be removed from Runtime Manager without modifying the system Python install.
 
 ```text
 runtime manifest
@@ -472,7 +579,7 @@ pnpm mac:smoke:bob
 | Workflow | Trigger | Responsibility |
 |---|---|---|
 | [verify.yml](../.github/workflows/verify.yml) | Push and pull request | TypeScript verification, Rust tests, clean certified Release application, E2E-symbol checks |
-| [release.yml](../.github/workflows/release.yml) | Release workflow | Clean build, signing, notarization, bundle certification, updater artifacts |
+| [release.yml](../.github/workflows/release.yml) | Release workflow | Clean build, Apple signing, bundle certification, and signed updater artifacts |
 | [smoke-bob-shell.yml](../.github/workflows/smoke-bob-shell.yml) | Tag or manual run | Install Bob Shell and execute a real authenticated smoke test |
 
 The primary runner is `macos-latest`.
@@ -507,14 +614,14 @@ See [docs/security-model.md](docs/security-model.md), [docs/keychain-security.md
 | [docs/computer-use-autonomous.md](docs/architecture/computer-use-autonomous.md) | Autonomous Computer Use loop |
 | [docs/persistent-memory-feature.md](docs/architecture/persistent-memory-feature.md) | Persistent memory design |
 | [docs/shared-document-runtimes.md](docs/shared-document-runtimes.md) | Shared LaTeX, Pandoc, and PDF preview runtimes |
-| [docs/release-macos.md](docs/release-macos.md) | Signing, notarization, and updates |
+| [docs/release-macos.md](docs/release-macos.md) | Signing, current non-notarized distribution model, and updates |
 | [docs/test-report.md](docs/test-report.md) | Test report |
 | [docs/limitations.md](docs/limitations.md) | Current guarantees and limitations |
 
 ## Known limitations
 
 - The packaged desktop application currently targets macOS, with Apple Silicon DMG as the primary distribution.
-- Local Release builds require a stable Apple Development or Developer ID identity for persistent macOS permissions; public GitHub releases additionally require Developer ID signing and notarization secrets.
+- Local and current GitHub Enterprise Release builds require a stable Apple Development or Developer ID identity for persistent macOS permissions. The available Personal Team certificate is not eligible for Apple notarization, so first launch can require an organization-approved Gatekeeper action.
 - Web, Computer Use, Chrome, and remote capabilities depend on Bob Shell, connector availability, and macOS permissions.
 - Closing the main window does not quit the application; the tray keeps the scheduler running.
 - Sandbox mode restricts local filesystem/process scope but does not isolate the network.
@@ -539,3 +646,4 @@ To be defined. This prototype and IBM Bob integration must be used according to 
 | Unified repository | 2026-09-06 | Moved under `BobDesktop/` and documented runtime and execution boundaries |
 | English documentation | 2026-09-07 | Standardized every GitHub README in English |
 | Personal capabilities and native documents | 2026-09-10 | Documented personal plugin/skill identity, stable local signing, and shared LaTeX, Pandoc, and PDF runtimes |
+| 0.1.10 | 2026-09-18 | Added complete macOS toolchain, SSH clone, installation paths, runtime ownership, and GitHub Enterprise release details |

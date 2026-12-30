@@ -4,6 +4,7 @@ import {
   ensureHomeReady,
   expectApprovalOverlay,
   failNextApprovalResolve,
+  invokeTauri,
   openPriorityPanel,
   openSettingsTab,
   seedE2eApproval,
@@ -37,7 +38,7 @@ describe('Bob Work — overlay d’approbation', () => {
 
   it('autorise pour la tâche et mémorise une permission', async () => {
     const description = 'Bob souhaite modifier le workspace pour cette tâche E2E.'
-    await seedE2eApproval({
+    const approval = await seedE2eApproval({
       humanDescription: description,
       commandOrChange: 'edit workspace-e2e.md',
     })
@@ -46,7 +47,9 @@ describe('Bob Work — overlay d’approbation', () => {
     await expect($('.approval-overlay')).not.toExist()
 
     await openSettingsTab('Permissions')
-    await expect($('strong=file.write')).toBeDisplayed({ wait: 8_000 })
+    await expect($('strong=Edit')).toBeDisplayed({ wait: 8_000 })
+    const grants = await invokeTauri<Array<{ actionType: string; scope: string; scopeId: string; decision: string }>>('get_permission_grants')
+    expect(grants).toEqual(expect.arrayContaining([expect.objectContaining({ actionType: 'file.write', scope: 'task', scopeId: approval.taskId, decision: 'allow' })]))
   })
 
   it('affiche Réessayer puis réussit après un échec d’enregistrement', async () => {

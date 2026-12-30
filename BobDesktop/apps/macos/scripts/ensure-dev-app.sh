@@ -37,8 +37,25 @@ DEV_REQUIREMENT="=designated => identifier \"$IDENTIFIER\""
 if [[ ! -d "$APP" || ! -x "$APP/Contents/MacOS/$EXECUTABLE" ]]; then
   echo "Missing packaged application: $APP" >&2
   echo "Build it first with: pnpm exec tauri build --debug --bundles app" >&2
+  echo "Do NOT copy a bare \`cargo build --release\` binary into /Applications/Bob Work.app (white screen)." >&2
   exit 1
 fi
+
+# Stamp the real Tauri bundle so /Applications cannot be silently replaced by a
+# bare `cargo build --release` binary (that overwrite causes a white screen).
+# frontendDist is embedded in the Mach-O (often compressed); Resources/ may only
+# have icon.icns — do not require index.html on disk.
+BIN="$APP/Contents/MacOS/$EXECUTABLE"
+BIN_SIZE="$(stat -f%z "$BIN" 2>/dev/null || echo 0)"
+if [[ "$BIN_SIZE" -lt 40000000 ]]; then
+  echo "Refusing to install: $BIN is only ${BIN_SIZE} bytes (expected a Tauri-bundled binary ≥40 MiB)." >&2
+  echo "Bare cargo binaries lack the embedded frontend and white-screen /Applications." >&2
+  echo "Use: bash scripts/install-adhoc-release.sh --incremental --open" >&2
+  exit 1
+fi
+printf '%s\n' "bob-work-tauri-bundle" "profile=$PROFILE" "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  > "$APP/Contents/Resources/.bob-work-tauri-bundle"
+
 
 # Notification Center always takes the sender icon from the application
 # bundle. Refuse to install an incomplete bundle, which would make macOS show

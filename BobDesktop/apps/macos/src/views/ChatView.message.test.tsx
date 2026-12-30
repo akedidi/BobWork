@@ -175,6 +175,28 @@ describe('MessageBubble', () => {
     expect(screen.queryByText('bob-sandbox-escape.txt')).not.toBeInTheDocument()
   })
 
+  it('renders capabilities and native recordings inline in the user message', () => {
+    render(<MessageBubble msg={{
+      id: 'rich-user-prompt',
+      role: 'user',
+      content: 'Avant @plugin:openai-developers puis @audio:bob-work-recording-123.m4a après',
+      ts: '2026-09-29T09:00:00Z',
+      state: 'sent',
+      attachments: [{
+        id: 'recording-1',
+        name: 'bob-work-recording-123.m4a',
+        path: '/tmp/bob-work-recording-123.m4a',
+        type: 'file',
+        size: 128,
+      }],
+    }} onOpenResource={vi.fn()} />)
+
+    expect(screen.getByLabelText('Plugin : OpenAI Developers')).toBeVisible()
+    expect(screen.getByLabelText('Enregistrement audio : bob-work-recording-123.m4a')).toBeVisible()
+    expect(screen.getByTestId('chat-message-user')).toHaveTextContent('Avant OpenAI Developers puis bob-work-recording-123.m4a après')
+    expect(screen.queryByRole('button', { name: 'bob-work-recording-123.m4a' })).not.toBeInTheDocument()
+  })
+
   it('keeps long unbroken user content inside the message bubble', () => {
     const content = `Texte ${'x'.repeat(240)}\nDeuxième ligne`
     render(<MessageBubble msg={{
@@ -535,6 +557,31 @@ describe('MessageBubble', () => {
     const escaped = normalizeAssistantMarkdown('| Commande \\| alias | Résultat |\n| --- | --- |\n| `a | b` | ok |')
     expect(escaped).toContain('| Commande \\| alias | Résultat |\n| --- | --- |')
     expect(escaped).toContain('| `a | b` | ok |')
+  })
+
+  it('affiche comme tableau un rapport complet entouré par un bloc Markdown', () => {
+    const fencedReport = [
+      '### `recap_extracteurs_ios.md`',
+      '```markdown',
+      '# Récapitulatif des extracteurs',
+      '',
+      '| Fournisseur | Extracteur | Statut |',
+      '| :--- | :--- | :--- |',
+      '| Wiflix | Rabbitstream | ✅ Ajouté |',
+      '```',
+      '',
+      'La première phase a consisté à installer l’infrastructure.',
+    ].join('\n')
+
+    render(<MessageBubble msg={{
+      id: 'assistant-fenced-markdown-table', role: 'assistant', content: fencedReport,
+      ts: '2026-09-23T13:11:06Z', state: 'done',
+    }} onOpenResource={vi.fn()} />)
+
+    expect(screen.getByRole('table')).toBeVisible()
+    expect(screen.getByRole('columnheader', { name: 'Fournisseur' })).toBeVisible()
+    expect(screen.getByText('Rabbitstream')).toBeVisible()
+    expect(screen.queryByText('```markdown')).not.toBeInTheDocument()
   })
 
   it('préserve les autres formats Markdown GFM', () => {

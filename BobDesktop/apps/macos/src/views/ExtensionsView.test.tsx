@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ExtensionsView from './ExtensionsView'
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   saveSkill: vi.fn(),
   setSkillEnabled: vi.fn(),
   deleteSkill: vi.fn(),
+  openPreviewResource: vi.fn(),
 }))
 
 vi.mock('../lib/ipc', () => ({
@@ -15,6 +16,7 @@ vi.mock('../lib/ipc', () => ({
   saveSkill: mocks.saveSkill,
   setSkillEnabled: mocks.setSkillEnabled,
   deleteSkill: mocks.deleteSkill,
+  openPreviewResource: mocks.openPreviewResource,
 }))
 
 function LocationProbe() {
@@ -40,6 +42,7 @@ describe('ExtensionsView', () => {
     mocks.saveSkill.mockResolvedValue(skills[0])
     mocks.setSkillEnabled.mockResolvedValue(undefined)
     mocks.deleteSkill.mockResolvedValue(undefined)
+    mocks.openPreviewResource.mockResolvedValue(undefined)
   })
 
   it('ouvre le chat pour créer un skill, sans wizard ni popup', async () => {
@@ -134,6 +137,132 @@ describe('ExtensionsView', () => {
     ])
   })
 
+  it('groups ICA packs, including script skills, in an ICA section', async () => {
+    mocks.getSkills.mockResolvedValue([
+      ...skills,
+      {
+        slug: 'planning',
+        name: 'Planning',
+        description: 'Structure a consulting plan.',
+        content: '',
+        scope: 'global-ica',
+        enabled: true,
+        builtin: true,
+        sourcePath: '/Users/me/Documents/skills/planning/SKILL.md',
+        createdAt: '2026-08-11T12:00:00Z',
+        updatedAt: '2026-08-11T12:00:00Z',
+      },
+      {
+        slug: 'pptx-ibm',
+        name: 'PowerPoint IBM',
+        description: 'Build IBM PowerPoint decks.',
+        content: '',
+        scope: 'global-ica',
+        enabled: true,
+        builtin: true,
+        sourcePath: '/Users/me/Documents/skills/pptx-ibm/SKILL.md',
+        createdAt: '2026-08-11T12:00:00Z',
+        updatedAt: '2026-08-11T12:00:00Z',
+      },
+    ])
+    render(
+      <MemoryRouter>
+        <ExtensionsView />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('skill-section-ica')).toBeVisible()
+    expect(screen.getByTestId('skill-section-personal')).toBeVisible()
+    expect(within(screen.getByTestId('skill-section-ica')).getByText('Planning')).toBeVisible()
+    expect(within(screen.getByTestId('skill-section-ica')).getByText('PowerPoint IBM')).toBeVisible()
+    expect(screen.getByTestId('skill-section-ica').querySelectorAll('.plugin-icon--ica')).toHaveLength(2)
+    expect(screen.getByTestId('skill-section-ica').querySelectorAll('.skill-builtin-badge')).toHaveLength(0)
+    expect(screen.getByTestId('skill-section-ica').querySelectorAll('.skill-scope-badge')).toHaveLength(2)
+    expect(within(screen.getByTestId('skill-section-personal')).getByText('Analyse contrats')).toBeVisible()
+  })
+
+  it('filtre les skills par Tous / Personnel / ICA / Intégrés', async () => {
+    mocks.getSkills.mockResolvedValue([
+      ...skills,
+      {
+        slug: 'planning',
+        name: 'Planning',
+        description: 'Structure a consulting plan.',
+        content: '',
+        scope: 'global-ica',
+        enabled: true,
+        builtin: true,
+        sourcePath: '/Users/me/Documents/skills/planning/SKILL.md',
+        createdAt: '2026-08-11T12:00:00Z',
+        updatedAt: '2026-08-11T12:00:00Z',
+      },
+      {
+        slug: 'bob-work-computer-use',
+        name: 'Computer Use',
+        description: 'Contrôle le Mac.',
+        content: '',
+        scope: 'global-bob',
+        enabled: true,
+        builtin: true,
+        sourcePath: '/Users/me/.bob/skills/bob-work-computer-use/SKILL.md',
+        createdAt: '2026-08-11T12:00:00Z',
+        updatedAt: '2026-08-11T12:00:00Z',
+      },
+    ])
+    render(
+      <MemoryRouter>
+        <ExtensionsView />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('button', { name: 'Tous' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Personnel' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'ICA' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Intégrés' })).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: 'ICA' }))
+    expect(screen.getByRole('button', { name: 'ICA' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTestId('skill-section-ica')).toBeVisible()
+    expect(screen.queryByTestId('skill-section-personal')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('skill-section-builtin')).not.toBeInTheDocument()
+    expect(screen.getByText('Planning')).toBeVisible()
+    expect(screen.queryByText('Analyse contrats')).not.toBeInTheDocument()
+    expect(screen.queryByText('Computer Use')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Personnel' }))
+    expect(screen.getByTestId('skill-section-personal')).toBeVisible()
+    expect(screen.getByText('Analyse contrats')).toBeVisible()
+    expect(screen.queryByText('Planning')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Intégrés' }))
+    expect(screen.getByTestId('skill-section-builtin')).toBeVisible()
+    expect(screen.getByText('Computer Use')).toBeVisible()
+    expect(screen.queryByText('Analyse contrats')).not.toBeInTheDocument()
+  })
+
+  it('masque le filtre Personnel s’il n’y a aucun skill perso', async () => {
+    mocks.getSkills.mockResolvedValue([
+      {
+        slug: 'bob-work-computer-use',
+        name: 'Computer Use',
+        description: 'Contrôle le Mac.',
+        content: '',
+        scope: 'global-bob',
+        enabled: true,
+        builtin: true,
+        sourcePath: '/Users/me/.bob/skills/bob-work-computer-use/SKILL.md',
+        createdAt: '2026-08-11T12:00:00Z',
+        updatedAt: '2026-08-11T12:00:00Z',
+      },
+    ])
+    render(
+      <MemoryRouter>
+        <ExtensionsView />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('button', { name: 'Tous' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Intégrés' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Personnel' })).not.toBeInTheDocument()
+  })
+
   it('ouvre le formulaire manuel en option secondaire', async () => {
     render(
       <MemoryRouter>
@@ -157,5 +286,15 @@ describe('ExtensionsView', () => {
     expect(screen.getByText('/Users/me/.bob/skills/analyse-contrats/SKILL.md')).toBeVisible()
     expect(screen.getByText('Créé le')).toBeVisible()
     expect(screen.getByText('Modifié le')).toBeVisible()
+  })
+
+  it('ouvre le dossier du package depuis le détail du skill', async () => {
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/skills', state: { skillSlug: 'analyse-contrats' } }]}>
+        <ExtensionsView />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Ouvrir le dossier du skill' }))
+    await waitFor(() => expect(mocks.openPreviewResource).toHaveBeenCalledWith('/Users/me/.bob/skills/analyse-contrats'))
   })
 })

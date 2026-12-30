@@ -125,17 +125,6 @@ impl PluginUserResourceService {
         Ok(())
     }
 
-    pub fn file_path(&self, plugin_id: &str, file_id: &str) -> AppResult<String> {
-        let plugin_id = sanitize_plugin_id(plugin_id)?;
-        let overlay = Overlay::load(&plugin_id)?;
-        overlay
-            .files
-            .iter()
-            .find(|file| file.id == file_id)
-            .map(|file| file.absolute_path(&plugin_id))
-            .ok_or_else(|| AppError::NotFound("Fichier introuvable.".into()))
-    }
-
     pub fn list_linked_databases(&self, plugin_id: &str) -> AppResult<Vec<PluginLinkedDatabase>> {
         let plugin_id = sanitize_plugin_id(plugin_id)?;
         Ok(Overlay::load(&plugin_id)?.linked_databases)
@@ -374,7 +363,9 @@ mod tests {
         fs::write(&pdf, b"%PDF-1.4").unwrap();
         fs::write(&xlsx, b"PK").unwrap();
         let uploaded_pdf = svc.upload("personal-docs", &pdf.to_string_lossy()).unwrap();
-        let uploaded_xlsx = svc.upload("personal-docs", &xlsx.to_string_lossy()).unwrap();
+        let uploaded_xlsx = svc
+            .upload("personal-docs", &xlsx.to_string_lossy())
+            .unwrap();
         let files = svc.list_files("personal-docs").unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(uploaded_pdf.kind, "pdf");

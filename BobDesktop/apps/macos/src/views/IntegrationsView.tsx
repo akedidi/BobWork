@@ -20,6 +20,29 @@ import { visibleCatalog, visibleIntegrationGroups } from './IntegrationsTabs/cat
 
 export type PageTab = 'integrations' | 'apis' | 'mcp' | 'db'
 export type IntegrationFilter = 'all' | 'developer'
+const PENDING_API_PRESET_KEY = 'bob-work.pending-api-preset'
+type ApiAuthMode = 'bearer' | 'header' | 'env' | 'query'
+type PendingApiPreset = { name: string; url: string; authMode: ApiAuthMode; envName: string }
+
+function readPendingApiPreset(): PendingApiPreset | null {
+  try {
+    const saved = window.localStorage.getItem(PENDING_API_PRESET_KEY)
+    if (!saved) return null
+    const value = JSON.parse(saved) as Partial<PendingApiPreset>
+    if (typeof value.name !== 'string' || typeof value.url !== 'string') return null
+    const authMode: ApiAuthMode = ['bearer', 'header', 'env', 'query'].includes(value.authMode ?? '')
+      ? value.authMode as ApiAuthMode
+      : 'bearer'
+    return {
+      name: slugifyName(value.name),
+      url: value.url,
+      authMode,
+      envName: typeof value.envName === 'string' && value.envName ? value.envName : 'API_KEY',
+    }
+  } catch {
+    return null
+  }
+}
 
 export default function IntegrationsView() {
   const t = useT()
@@ -32,7 +55,9 @@ export default function IntegrationsView() {
   const [loadError, setLoadError] = useState<unknown>(null)
   
   const [highlightKeyedApi, setHighlightKeyedApi] = useState(false)
+  const [pendingApiPreset, setPendingApiPreset] = useState<PendingApiPreset | null>(readPendingApiPreset)
   const [highlightProvider, setHighlightProvider] = useState<string | null>(null)
+  const [dbPreset, setDbPreset] = useState<{ name: string; engine: 'sqlite'; filePath: string } | null>(null)
   const keyedApiPanelRef = useRef<HTMLElement | null>(null)
 
   const {
@@ -103,6 +128,21 @@ export default function IntegrationsView() {
     cancelKeyedApiEdit,
   } = useConnectorForms({ setStatus, loadMcp, setTab })
 
+  useEffect(() => {
+    if (!pendingApiPreset) return
+    setTab('apis')
+    setHighlightKeyedApi(true)
+    setApiKeyForm(current => ({
+      ...current,
+      originalName: '',
+      name: pendingApiPreset.name,
+      url: pendingApiPreset.url,
+      authMode: pendingApiPreset.authMode,
+      envName: pendingApiPreset.envName,
+      secret: '',
+    }))
+  }, [pendingApiPreset, setApiKeyForm])
+
   const reload = useCallback(async () => {
     setLoadError(null)
     setLoading(true)
@@ -129,6 +169,7 @@ export default function IntegrationsView() {
         url?: string
         transport?: string
       }
+      dbPreset?: { name: string; engine: 'sqlite'; filePath: string }
       highlight?: string
     } | null
     if (!state) return
@@ -137,19 +178,19 @@ export default function IntegrationsView() {
     }
     if (state.apiKeyPreset) {
       const preset = state.apiKeyPreset
-      setApiKeyForm(current => ({
-        ...current,
-        name: slugifyName(preset.name || current.name || 'api'),
-        url: preset.url ?? current.url,
-        authMode: preset.authMode || 'env',
-        envName: preset.envName || current.envName || 'API_KEY',
-        secret: '',
-      }))
+      const pendingPreset: PendingApiPreset = {
+        name: slugifyName(preset.name || 'api'),
+        url: preset.url || '',
+        authMode: preset.authMode || 'bearer',
+        envName: preset.envName || 'API_KEY',
+      }
+      setPendingApiPreset(pendingPreset)
+      window.localStorage.setItem(PENDING_API_PRESET_KEY, JSON.stringify(pendingPreset))
       setHighlightKeyedApi(true)
       setStatus(
         preset.envName
-          ? `Formulaire prérempli pour ${preset.envName}. Collez la clé puis enregistrez.`
-          : 'Formulaire API prérempli. Collez la clé puis enregistrez.',
+          ? `Configuration à finaliser pour ${preset.envName}. Collez la clé puis enregistrez.`
+          : 'Configuration API à finaliser. Collez la clé puis enregistrez.',
       )
     } else if (state.highlight === 'keyed-api') {
       setHighlightKeyedApi(true)
@@ -157,8 +198,21 @@ export default function IntegrationsView() {
       setHighlightProvider(state.highlight)
       if (!state.tab) setTab('integrations')
     }
+    if (state.dbPreset) {
+      setDbPreset(state.dbPreset)
+      setStatus(`Formulaire SQLite prérempli pour ${state.dbPreset.name}. Vérifiez le chemin et enregistrez.`)
+    }
     navigate(location.pathname, { replace: true, state: null })
   }, [location.pathname, location.state, navigate, setApiKeyForm, setStatus])
+
+  useEffect(() => {
+    if (!pendingApiPreset) return
+    const configured = [...classified.publicApis, ...classified.keyedApis]
+      .some(server => server.name === pendingApiPreset.name)
+    if (!configured) return
+    setPendingApiPreset(null)
+    window.localStorage.removeItem(PENDING_API_PRESET_KEY)
+  }, [classified.keyedApis, classified.publicApis, pendingApiPreset])
 
   useEffect(() => {
     if (!highlightKeyedApi || tab !== 'apis') return
@@ -295,6 +349,7 @@ export default function IntegrationsView() {
           editKeyedApi={editKeyedApi}
           cancelPublicApiEdit={cancelPublicApiEdit}
           cancelKeyedApiEdit={cancelKeyedApiEdit}
+          pendingApiPreset={pendingApiPreset}
         />
       )}
 
@@ -314,6 +369,7 @@ export default function IntegrationsView() {
 
       {tab === 'db' && !loading && !loadError && (
         <DbConnectionsTab
+          preset={dbPreset}
           connections={dbConnections}
           testBusy={dbTestBusy}
           testConnection={testDb}

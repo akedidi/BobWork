@@ -19,7 +19,7 @@ IBM_PLUGINS = IBM_ROOT / "plugins"
 IBM_ARCHIVE = IBM_ROOT / "ibm-agentic-professions.zip"
 
 
-def build_archive(source: Path, destination: Path) -> tuple[int, int]:
+def build_archive(source: Path, destination: Path) -> tuple[int, int, bool]:
     files = sorted(path for path in source.rglob("*") if path.is_file())
     destination.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary_name = tempfile.mkstemp(
@@ -39,15 +39,22 @@ def build_archive(source: Path, destination: Path) -> tuple[int, int]:
                 info.compress_type = zipfile.ZIP_DEFLATED
                 info.external_attr = 0o644 << 16
                 archive.writestr(info, path.read_bytes())
+        new_bytes = temporary.read_bytes()
+        if destination.exists() and destination.read_bytes() == new_bytes:
+            return len(files), destination.stat().st_size, False
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
-    return len(files), destination.stat().st_size
+    return len(files), destination.stat().st_size, True
 
 
 def main() -> None:
-    count, size = build_archive(IBM_PLUGINS, IBM_ARCHIVE)
-    print(f"Packed {count} current plugin files into {IBM_ARCHIVE} ({size} bytes)")
+    count, size, changed = build_archive(IBM_PLUGINS, IBM_ARCHIVE)
+    status = "updated" if changed else "unchanged"
+    print(
+        f"Packed {count} current plugin files into {IBM_ARCHIVE} "
+        f"({size} bytes, {status})"
+    )
 
 
 if __name__ == "__main__":

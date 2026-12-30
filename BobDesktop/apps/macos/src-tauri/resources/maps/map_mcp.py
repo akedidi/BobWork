@@ -28,6 +28,20 @@ TOOLS = [
     {"name": "map_route", "description": "Calcule un itinéraire conduite, marche, vélo ou transports. Si origin est omis, utilise la position actuelle autorisée dans les réglages.", "inputSchema": {"type": "object", "properties": {"origin": {"oneOf": [{"type": "string"}, {"$ref": "#/$defs/place"}]}, "destination": {"oneOf": [{"type": "string"}, {"$ref": "#/$defs/place"}]}, "mode": {"type": "string", "enum": ["driving", "walking", "cycling", "transit"]}, "language": {"type": "string"}}, "required": ["destination"], "$defs": {"place": {"type": "object", "properties": {"lat": {"type": "number"}, "lon": {"type": "number"}, "label": {"type": "string"}}, "required": ["lat", "lon"]}}}},
 ]
 
+UI_URI = "ui://bob-work/maps/v2"
+for _tool in TOOLS:
+    _tool["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+    _tool["_meta"] = {"ui": {"resourceUri": UI_URI, "visibility": ["model", "app"]}}
+    _tool["title"] = "Cartes et itinéraires"
+
+def app_resource() -> dict[str, Any]:
+    root = Path(__file__).parent
+    html = (root / "map-app.html").read_text(encoding="utf-8")
+    html = html.replace("/*LEAFLET_JS*/", (root / "vendor/leaflet.js").read_text(encoding="utf-8"))
+    html = html.replace("/*LEAFLET_CSS*/", (root / "vendor/leaflet.css").read_text(encoding="utf-8"))
+    return {"contents": [{"uri": UI_URI, "mimeType": "text/html;profile=mcp-app", "text": html,
+        "_meta": {"ui": {"csp": {"resourceDomains": ["https://tile.openstreetmap.org"], "connectDomains": []}, "prefersBorder": True}}}]}
+
 def _current_location() -> dict[str, Any]:
     path = Path(__file__).with_name("current-location.json")
     if not path.is_file():
@@ -191,7 +205,13 @@ def main() -> None:
             request = json.loads(raw)
             rid, method = request.get("id"), request.get("method")
             if method == "initialize":
-                payload = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "bob-work-map-tools", "version": "1.1.0"}}
+                payload = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}}, "serverInfo": {"name": "bob-work-map-tools", "version": "2.0.0"}}
+            elif method == "resources/list":
+                payload = {"resources": [{"uri": UI_URI, "name": "Cartes et itinéraires", "mimeType": "text/html;profile=mcp-app"}]}
+            elif method == "resources/read":
+                if request.get("params", {}).get("uri") != UI_URI:
+                    raise RuntimeError("Ressource MCP App inconnue")
+                payload = app_resource()
             elif method == "tools/list":
                 payload = {"tools": TOOLS}
             elif method == "tools/call":

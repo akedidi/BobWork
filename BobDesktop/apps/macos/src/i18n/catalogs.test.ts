@@ -71,7 +71,15 @@ describe('i18n catalogs', () => {
       'plugins.sectionIbm',
       'plugins.sectionBusiness',
       'plugins.sectionBuiltin',
+      'plugins.sectionIca',
       'plugins.filterBusiness',
+      'plugins.filterIca',
+      'plugins.kindIca',
+      'skills.sectionIca',
+      'skills.filterAll',
+      'skills.filterPersonal',
+      'skills.filterIca',
+      'skills.filterBuiltin',
     ]
     for (const catalog of [english, flatten(fr), flatten(es)]) {
       for (const key of keys) {

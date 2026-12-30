@@ -23,7 +23,7 @@ En pratique :
   lancement ou le remplacement d’une application Apple Development. Ce point
   ne peut pas être contourné par l’updater et doit être validé sur les Macs IBM.
 
-## Configuration GitHub Actions
+## Configuration GitHub Enterprise Actions
 
 Secrets :
 
@@ -37,6 +37,17 @@ Variables :
   privée Tauri et à celle embarquée dans `tauri.conf.json` ;
 - `BOBWORK_OAUTH_MICROSOFT_CLIENT_ID` : identifiant optionnel de l’application
   publique Entra ; sans lui, Microsoft 365 peut être configuré dans l’interface.
+- `BOB_WORK_AGENT_SUPPORT` : moteurs inclus dans l’interface de cette release.
+  La valeur par défaut `all` active `bob`, `ica`, `ollama` et `custom`. Une
+  release ciblée peut fournir une liste séparée par des virgules, par exemple
+  `bob,custom`, `ica` ou `bob,ollama`. Cette sélection adapte le compositeur,
+  le menu des moteurs, les réglages et le catalogue des modes.
+
+Exemple de construction locale ciblée :
+
+```bash
+BOB_WORK_AGENT_SUPPORT=bob,custom pnpm --filter macos run release:dmg
+```
 
 La clé privée Tauri ne doit jamais être commitée. La clé publique est embarquée
 dans toutes les constructions de production, y compris celles du paquet source.
@@ -50,8 +61,19 @@ diffèrent.
 2. Exécuter `pnpm --dir BobDesktop --filter macos run verify`.
 3. Committer et pousser les sources de la version.
 4. Créer et pousser le tag correspondant, par exemple `v0.2.0`.
-5. Vérifier la release GitHub et
-   `https://github.com/akedidi/BobWork/releases/latest/download/latest.json`.
+5. Vérifier la release GitHub Enterprise et
+   `https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json`.
+
+L’application poll ce manifeste (configuré dans `tauri.conf.json` et
+`scripts/updater-endpoint.mjs`). Comme le dépôt GHES est privé, la détection /
+le téléchargement utilisent un jeton Bearer lorsqu’il est disponible
+(`BOBWORK_UPDATER_TOKEN`, `GH_TOKEN`/`GITHUB_TOKEN`, intégration GitHub Bob Work,
+ou `gh auth token --hostname github.ibm.com`).
+
+Le manifeste et les archives de release doivent être accessibles aux clients
+installés avec ce jeton. Si la politique du dépôt exige une authentification
+interactive sans jeton machine, il faut publier les artefacts sur un endpoint
+interne approuvé, puis reporter cette URL via `BOBWORK_UPDATER_ENDPOINT`.
 
 Le workflow contrôle la signature Apple, l’absence d’identité ad hoc instable,
 la version de `latest.json`, les URLs et la présence des signatures updater. Il

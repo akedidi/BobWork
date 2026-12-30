@@ -2,7 +2,7 @@ use crate::error::{AppError, AppResult};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const OFFICE_MCP_SCRIPT: &str = include_str!("../../resources/office/office_mcp.py");
 const CTO_MARKET_LIB: &str = include_str!("../../resources/finance/cto_market.py");
@@ -63,15 +63,6 @@ impl OfficePluginBundle {
         }
 
         Ok(format!("{:x}", digest.finalize()))
-    }
-
-    pub fn is_office_bundle(manifest: &Value) -> bool {
-        Self::mcp_script_for(manifest).is_some()
-            || Self::is_cto_bundle(manifest)
-            || Self::is_ibm_pursuit_bundle(manifest)
-            || Self::is_cloud_architect_bundle(manifest)
-            || Self::is_ibm_agentic_profession_bundle(manifest)
-            || Self::is_docling_bundle(manifest)
     }
 
     fn is_cto_bundle(manifest: &Value) -> bool {
@@ -629,15 +620,6 @@ impl OfficePluginBundle {
         })
     }
 
-    pub fn skill_dir_for_manifest(manifest: &Value) -> AppResult<PathBuf> {
-        let slug = manifest
-            .get("slug")
-            .and_then(Value::as_str)
-            .ok_or_else(|| AppError::Plugin("Office plugin manifest is missing slug".into()))?;
-        let home = dirs::home_dir()
-            .ok_or_else(|| AppError::Io("Cannot determine home directory".into()))?;
-        Ok(home.join(".bob").join("skills").join(slug))
-    }
 }
 
 #[cfg(test)]

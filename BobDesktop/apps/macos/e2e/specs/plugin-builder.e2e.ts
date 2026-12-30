@@ -61,7 +61,7 @@ describe('Bob Work — création de plugin (chat d’abord)', () => {
   it('propose Faire évoluer avec Bob sur un plugin agentique', async () => {
     await ensureCloudArchitectPlugin()
     await clickSidebar('Plugins')
-    const row = $('//div[contains(@class, "skill-list-row")][contains(., "Cloud Architect Agent")]')
+    const row = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Cloud Architect Agent")]')
     await row.waitForDisplayed({ timeout: 10_000 })
     await row.$('button.skill-row-main').click()
     const detail = $('aside[aria-label="Détails du plugin Cloud Architect Agent"]')

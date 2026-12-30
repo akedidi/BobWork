@@ -24,6 +24,26 @@
     "diagram",
     "artifact"
   ],
+  "deliveryContract": {
+    "rules": [
+      {
+        "whenAny": ["architecture", "diagramme", "diagram", "c4", "cloud"],
+        "requireAction": true,
+        "requiresWorkspaceChange": true,
+        "requiredFormats": ["svg", "png"],
+        "requiredAnyOf": [
+          {
+            "label": "source de diagramme éditable",
+            "formats": ["d2", "mmd", "puml", "dot"]
+          },
+          {
+            "label": "rapport de livraison",
+            "formats": ["md", "pdf", "docx"]
+          }
+        ]
+      }
+    ]
+  },
   "externalRuntimes": [],
   "privateDependencies": [],
   "entrypoints": [

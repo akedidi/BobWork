@@ -22,22 +22,32 @@ impl TaskService {
     /// spinner/reflection for a session that no longer exists in memory.
     pub fn recover_orphaned_runs(&self, db: &Database) -> AppResult<usize> {
         let now = Utc::now().to_rfc3339();
-        let message = "Bob Work a été interrompu pendant l’exécution. Relancez la tâche.";
-        let errors = serde_json::json!([message]).to_string();
-        let conn = db.connection();
-        let changed = conn.execute(
+        let message = "Bob Work s’est arrêté pendant ce travail. Les résultats enregistrés sont conservés. Reprenez explicitement après vérification des actions déjà effectuées.";
+        let issue = serde_json::json!({"code":"desktop-interrupted","message":message}).to_string();
+        let mut conn = db.connection();
+        let tx = conn.transaction()?;
+        let ids = { let mut stmt=tx.prepare("SELECT id FROM tasks WHERE state IN ('starting','running','awaiting_approval','awaiting_info')")?;
+            let rows=stmt.query_map([],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>,_>>()?;rows };
+        // These cards lost their live continuation. They were not refused by the user.
+        tx.execute("UPDATE approvals SET decision='denied',decided_by='system_restart',decided_at=?1 WHERE decision='pending' AND task_id IN (SELECT id FROM tasks WHERE state IN ('starting','running','awaiting_approval','awaiting_info'))",[&now])?;
+        let changed = tx.execute(
             "UPDATE tasks
              SET state='failed', end_date=?1, updated_at=?1, last_event_at=?1,
-                 errors=?2, bob_process_id=NULL
-             WHERE state IN ('starting','running')",
-            params![now, errors],
+                 errors=CASE WHEN json_valid(errors) AND json_type(errors)='array' THEN json_insert(errors,'$[#]',json(?2)) ELSE json_array(json(?2)) END, bob_process_id=NULL
+             WHERE state IN ('starting','running','awaiting_approval','awaiting_info')",
+            params![now, issue],
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE task_runs
              SET state='failed', ended_at=?1, error=?2
              WHERE state='running'",
             params![now, message],
         )?;
+        tx.commit()?; drop(conn);
+        for id in ids {
+            let _ = crate::services::agent_state::AgentStateStore::new().finish_run(db,&id,"interrupted",Some(message),None);
+            let _ = self.add_event(db,&id,None,"task_interrupted",Some("Travail interrompu"),Some(message),None,&serde_json::json!({"reason":"desktop_restart","automaticReplay":false}));
+        }
         Ok(changed)
     }
 
@@ -138,6 +148,24 @@ impl TaskService {
             created_at: now.clone(),
             updated_at: now,
         })
+    }
+
+    /// Phase E: reattach a Task to another conversation view (AgentState remains SoT).
+    pub fn reattach_conversation(
+        &self,
+        db: &Database,
+        id: &str,
+        conversation_id: &str,
+    ) -> AppResult<()> {
+        let now = Utc::now().to_rfc3339();
+        let changed = db.connection().execute(
+            "UPDATE tasks SET conversation_id=?1, updated_at=?2 WHERE id=?3",
+            params![conversation_id, now, id],
+        )?;
+        if changed == 0 {
+            return Err(AppError::NotFound("Tâche introuvable".to_string()));
+        }
+        Ok(())
     }
 
     pub fn update_state(&self, db: &Database, id: &str, state: &str) -> AppResult<()> {
@@ -271,7 +299,7 @@ impl TaskService {
              shell_task_id=coalesce(?3, shell_task_id),
              resumable=CASE
                WHEN EXISTS (
-                 SELECT 1 FROM approvals WHERE task_id = ?4 AND decision = 'denied'
+                 SELECT 1 FROM approvals WHERE task_id = ?4 AND decision = 'denied' AND action_type NOT LIKE 'acp.%'
                ) THEN 0
                WHEN coalesce(?3, shell_task_id) IS NOT NULL THEN 1
                ELSE 0
@@ -661,6 +689,26 @@ mod orphan_recovery_tests {
                 .as_deref(),
             Some("shell-task-1")
         );
+    }
+
+    #[test]
+    fn acp_refusal_only_denies_one_action_and_keeps_interrupted_conversation_resumable() {
+        let db = Database::new_in_memory().unwrap();
+        db.run_migrations().unwrap();
+        db.connection().execute("INSERT INTO conversations (id,title,date) VALUES ('acp-chat','ACP','2026-12-29')", []).unwrap();
+        let service = TaskService::new();
+        let task = service.create(&db, CreateTaskInput {
+            objective:"Interactive task".into(),project_id:None,conversation_id:Some("acp-chat".into()),
+            mode:Some("agent".into()),permission_policy:None,budget:None,max_time:None,schedule_id:None,
+        }).unwrap();
+        let run=service.start_run(&db,&task.id,"acp-turn").unwrap();
+        db.connection().execute("INSERT INTO approvals (id,task_id,action_type,human_description,risk_level,decision,created_at) VALUES ('acp-denial',?1,'acp.edit','One action','medium','denied','2026-12-29')",[&task.id]).unwrap();
+        service.finish_cancelled_run(&db,&task.id,Some(&run.id),"Interrupted after refusing one edit",Some("native-acp-task")).unwrap();
+        let restored=service.get_by_id(&db,&task.id).unwrap().unwrap();
+        assert_eq!(restored.state,"cancelled");
+        assert!(restored.resumable);
+        assert_eq!(service.latest_resumable_shell_task_id(&db,"acp-chat").unwrap().as_deref(),Some("native-acp-task"));
+        assert_eq!(db.connection().query_row("SELECT decision FROM approvals WHERE id='acp-denial'",[],|r|r.get::<_,String>(0)).unwrap(),"denied");
     }
 
     #[test]

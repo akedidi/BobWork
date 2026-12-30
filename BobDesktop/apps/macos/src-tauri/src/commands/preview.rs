@@ -773,6 +773,7 @@ fn pdf_page_count(path: &Path) -> Option<u32> {
     raw.parse::<u32>().ok().filter(|n| *n > 0)
 }
 
+#[cfg(test)]
 fn pptx_slide_count(path: &Path) -> Option<u32> {
     let file = std::fs::File::open(path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;

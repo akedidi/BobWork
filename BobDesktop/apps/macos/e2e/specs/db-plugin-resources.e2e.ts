@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { expect, $ } from '@wdio/globals'
-import { clickSidebar, ensureHomeReady, invokeTauri, openHomeChatComposer, openPluginPicker } from '../helpers'
+import { composerValue, clickSidebar, ensureHomeReady, invokeTauri, openHomeChatComposer, openPluginPicker } from '../helpers'
 
 const ROOT = join(tmpdir(), 'bob-work-db-e2e')
 const SQLITE = join(ROOT, 'sales.sqlite')
@@ -44,7 +44,7 @@ describe('Bob Work — connexions DB et fichiers plugin', () => {
     const dbRow = menu.$('//button[contains(@class, "attach-plugin-row")][contains(., "e2e-sales")]')
     await dbRow.waitForDisplayed({ timeout: 8_000 })
     await dbRow.click()
-    expect(await composer.getValue()).toContain('@db:e2e-sales')
+    expect(await composerValue(composer)).toContain('@db:e2e-sales')
     await expect($('[aria-label="Composants du prompt"]')).toBeDisplayed()
     await expect($('button[aria-label="Retirer e2e-sales"]')).toBeDisplayed()
   })
@@ -78,7 +78,7 @@ describe('Bob Work — connexions DB et fichiers plugin', () => {
     expect(files.some(item => item.fileName === 'data.xlsx')).toBe(true)
 
     await clickSidebar('Plugins')
-    const row = $(`//div[contains(@class, "skill-list-row")][contains(., "${plugin.name}")]`)
+    const row = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${plugin.name}")]`)
     await row.$('button.skill-row-main').click()
     await expect($('h3=Fichiers ressources')).toBeDisplayed({ wait: 8_000 })
     await expect($('strong=brief.pdf')).toBeDisplayed()
@@ -91,7 +91,7 @@ describe('Bob Work — connexions DB et fichiers plugin', () => {
     const pluginRow = menu.$(`//button[contains(@class, "attach-plugin-row")][contains(., "${plugin.name}")]`)
     await pluginRow.waitForDisplayed({ timeout: 8_000 })
     await pluginRow.click()
-    expect(await composer.getValue()).toContain(`@plugin:${plugin.id}`)
+    expect(await composerValue(composer)).toContain(`@plugin:${plugin.id}`)
     await expect($('[aria-label="Composants du prompt"]')).toBeDisplayed()
   })
 

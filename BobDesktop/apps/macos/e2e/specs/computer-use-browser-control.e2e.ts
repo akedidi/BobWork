@@ -157,7 +157,7 @@ describe('Bob Work — contrôle navigateur, Chrome et accès web', () => {
 
 async function clickSidebarPluginsAndOpenCloudArchitect() {
   await clickSidebar('Plugins')
-  const row = $(`//div[contains(@class, "skill-list-row")][contains(., "Cloud Architect Agent")]`)
+  const row = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Cloud Architect Agent")]`)
   await row.waitForDisplayed({ timeout: 10_000 })
   await row.$('button.skill-row-main').click()
   const detail = $('aside[aria-label="Détails du plugin Cloud Architect Agent"]')

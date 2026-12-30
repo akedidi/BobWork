@@ -2,10 +2,10 @@ import { useUsageUpdated } from "./useTauriEvents";
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
-import { getBobProfile, getPermissionGrants, getUsageStatus, getBobAuthSnapshot, hasSessionSecret, installBobShell, uninstallBobShell, revokePermissionGrant } from '../lib/ipc'
+import { getBobProfile, getPermissionGrants, getUsageStatus, getBobAuthSnapshot, hasSessionSecret, installBobShell, uninstallBobShell, revokePermissionGrant, getBobInstallationStatus, rollbackBobShell } from '../lib/ipc'
 import { bobAuthService, resolveSessionApiKeyStatus } from '../services/BobAuthService'
 import { useAppStore } from '../stores/appStore'
-import type { BobAuthSnapshot, PermissionGrant, ShellProfile, UsageStatus } from '@bob-work/shared-types'
+import type { BobAuthSnapshot, BobInstallationStatus, PermissionGrant, ShellProfile, UsageStatus } from '@bob-work/shared-types'
 import { errorMessage } from '../lib/errorMessage'
 import { useT } from '../i18n'
 
@@ -38,6 +38,38 @@ export function useBobProfile(tab: string, setStatus: (status: string) => void, 
   const [bobExtrasReady, setBobExtrasReady] = useState(false)
   const [installingBob, setInstallingBob] = useState(false)
   const [uninstallingBob, setUninstallingBob] = useState(false)
+  const [rollingBackBob, setRollingBackBob] = useState(false)
+  const [installation, setInstallation] = useState<BobInstallationStatus | null>(null)
+  const [checkingBobUpdate, setCheckingBobUpdate] = useState(false)
+  const [installationError, setInstallationError] = useState<string | null>(null)
+  const mutationInFlight = useRef(false)
+  const installationRequest = useRef<Promise<void> | null>(null)
+  const installationGeneration = useRef(0)
+
+  const refreshInstallation = useCallback(async (checkUpdates = false) => {
+    const generation = ++installationGeneration.current
+    // An update can finish while an earlier registry request is still pending.
+    // Refresh the local installation afterwards rather than publishing its old
+    // detection snapshot or dropping the refresh.
+    if (installationRequest.current) await installationRequest.current
+    if (generation !== installationGeneration.current) return
+    setCheckingBobUpdate(true)
+    const request = (async () => {
+      try {
+        const next = await getBobInstallationStatus(checkUpdates)
+        if (generation !== installationGeneration.current) return
+        setInstallation(next)
+        setInstallationError(null)
+      } catch (error) {
+        if (generation === installationGeneration.current) setInstallationError(errorMessage(error))
+      } finally {
+        if (generation === installationGeneration.current) setCheckingBobUpdate(false)
+      }
+    })()
+    installationRequest.current = request
+    await request
+    if (installationRequest.current === request) installationRequest.current = null
+  }, [])
   const authSnapshotRef = useRef(authSnapshot)
   const usageRef = useRef(usage)
   const grantsLoadingRef = useRef(grantsLoading)
@@ -128,8 +160,20 @@ export function useBobProfile(tab: string, setStatus: (status: string) => void, 
       return
     }
     const id = window.requestAnimationFrame(() => setBobExtrasReady(true))
+    void refreshInstallation(true)
     return () => window.cancelAnimationFrame(id)
-  }, [tab])
+  }, [tab, refreshInstallation])
+
+  useEffect(() => {
+    let disposed = false
+    const subscription = listen('bob-shell-changed', () => {
+      if (disposed || mutationInFlight.current) return
+      window.dispatchEvent(new Event('bob-shell-changed'))
+      void refreshProfile()
+      void refreshInstallation()
+    }).catch(() => () => {})
+    return () => { disposed = true; void subscription.then(unlisten => unlisten()) }
+  }, [refreshProfile, refreshInstallation])
 
   useEffect(() => {
     if (tab !== 'bob' && !installingBob && !uninstallingBob) return
@@ -140,30 +184,53 @@ export function useBobProfile(tab: string, setStatus: (status: string) => void, 
   useUsageUpdated(setUsage)
 
   const install = async () => {
-    if (installingBob || uninstallingBob) return
+    if (mutationInFlight.current) return
+    mutationInFlight.current = true
     setInstallingBob(true)
     try {
-      await installBobShell()
+      await installBobShell(installation?.availableVersion ?? undefined)
       showTransientStatus(t('settings.bobInstalled'))
-      await refreshProfile()
+      window.dispatchEvent(new Event('bob-shell-changed'))
+      await Promise.all([refreshProfile(), refreshInstallation()])
     } catch (error) {
       setStatus(t('settings.bobInstallFailed', { error: errorMessage(error) }))
     } finally {
       setInstallingBob(false)
+      mutationInFlight.current = false
     }
   }
 
   const uninstall = async () => {
-    if (installingBob || uninstallingBob) return
+    if (mutationInFlight.current) return
+    mutationInFlight.current = true
     setUninstallingBob(true)
     try {
       await uninstallBobShell()
       showTransientStatus(t('settings.bobUninstalled'))
-      await refreshProfile()
+      window.dispatchEvent(new Event('bob-shell-changed'))
+      await Promise.all([refreshProfile(), refreshInstallation()])
     } catch (error) {
       setStatus(t('settings.bobUninstallFailed', { error: errorMessage(error) }))
     } finally {
       setUninstallingBob(false)
+      mutationInFlight.current = false
+    }
+  }
+
+  const rollback = async () => {
+    if (mutationInFlight.current) return
+    mutationInFlight.current = true
+    setRollingBackBob(true)
+    try {
+      await rollbackBobShell()
+      showTransientStatus(t('settings.bobRolledBack'))
+      window.dispatchEvent(new Event('bob-shell-changed'))
+      await Promise.all([refreshProfile(), refreshInstallation()])
+    } catch (error) {
+      setStatus(t('settings.bobRollbackFailed', { error: errorMessage(error) }))
+    } finally {
+      mutationInFlight.current = false
+      setRollingBackBob(false)
     }
   }
 
@@ -200,6 +267,12 @@ export function useBobProfile(tab: string, setStatus: (status: string) => void, 
     installingBob,
     uninstall,
     uninstallingBob,
+    installation,
+    installationError,
+    checkingBobUpdate,
+    refreshInstallation,
+    rollback,
+    rollingBackBob,
     saveKey,
     revokeGrant
   }

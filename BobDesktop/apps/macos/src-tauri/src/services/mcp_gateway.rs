@@ -1,18 +1,189 @@
 use crate::error::{AppError, AppResult};
 use crate::services::workspace::WorkspaceService;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, Write};
-use std::process::{Command, Stdio};
-use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::collections::HashMap;
 
 pub struct McpGatewayService;
-static MCP_GATEWAY_EXECUTION: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+mod stdio;
+
+#[derive(Debug, Clone)]
+pub struct DiscoveredMcpTool {
+    pub server: String,
+    pub tool: String,
+    pub description: String,
+    pub native_name: String,
+    pub effect: McpToolEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpToolEffect {
+    Read,
+    Write,
+    Destructive,
+}
+
+impl McpToolEffect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "external_write",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+pub(crate) fn tool_effect(tool: &Value, name: &str) -> McpToolEffect {
+    let annotations = tool.get("annotations");
+    if annotations
+        .and_then(|value| value.get("destructiveHint"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return McpToolEffect::Destructive;
+    }
+    if annotations
+        .and_then(|value| value.get("readOnlyHint"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return McpToolEffect::Read;
+    }
+    let lower = name.to_ascii_lowercase();
+    if [
+        "delete", "remove", "drop", "destroy", "merge", "purge", "revoke",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        McpToolEffect::Destructive
+    } else if [
+        "get", "list", "read", "search", "find", "fetch", "query", "select", "status", "diff",
+        "inspect", "describe",
+    ]
+    .iter()
+    .any(|marker| lower.starts_with(marker) || lower.contains(&format!("_{marker}")))
+    {
+        McpToolEffect::Read
+    } else {
+        // Missing MCP annotations are treated conservatively. Ask may only
+        // call tools positively identified as read-only.
+        McpToolEffect::Write
+    }
+}
+
+/// OpenAI-compatible function name mirroring Bob Shell `mcp__server__tool`.
+pub fn native_mcp_tool_name(server: &str, tool: &str) -> String {
+    format!("mcp__{}__{}", safe_name(server), safe_name(tool))
+}
 
 impl McpGatewayService {
+    pub fn shutdown() {
+        stdio::shutdown();
+    }
+    pub(crate) fn list_local_resources(
+        server: &str,
+        extra_env: &HashMap<String, String>,
+    ) -> AppResult<Value> {
+        let mut config = local_config(server)?;
+        merge_extra_env(&mut config, extra_env);
+        exchange(&config, "resources/list", json!({}))
+    }
+
+    /// UI resource reads use the same configured process and credential handling
+    /// as ordinary tools. Only the MCP Apps service may authorize the URI.
+    pub(crate) fn read_local_resource(
+        server: &str,
+        uri: &str,
+        extra_env: &HashMap<String, String>,
+    ) -> AppResult<Value> {
+        let mut config = local_config(server)?;
+        merge_extra_env(&mut config, extra_env);
+        exchange(&config, "resources/read", json!({"uri": uri}))
+    }
     pub fn handle(allowed: &[String], request: &Value) -> AppResult<Value> {
         Self::handle_with_config(allowed, request, &local_config)
+    }
+
+    /// Call a local stdio MCP server by its configured name (same catalog Bob Shell uses).
+    pub fn call_local_tool(
+        server: &str,
+        tool: &str,
+        arguments: Value,
+        extra_env: &HashMap<String, String>,
+    ) -> AppResult<Value> {
+        let mut config = local_config(server)?;
+        merge_extra_env(&mut config, extra_env);
+        let list = tool.trim().is_empty()
+            || tool.eq_ignore_ascii_case("list")
+            || tool.eq_ignore_ascii_case("tools/list");
+        if list {
+            exchange(&config, "tools/list", json!({}))
+        } else {
+            exchange(
+                &config,
+                "tools/call",
+                json!({"name": tool, "arguments": arguments}),
+            )
+        }
+    }
+
+    /// List tools for a configured local MCP server.
+    pub fn list_local_tools(
+        server: &str,
+        extra_env: &HashMap<String, String>,
+    ) -> AppResult<Vec<Value>> {
+        let result = Self::call_local_tool(server, "list", json!({}), extra_env)?;
+        Ok(result
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Discover tools across selected host MCP servers (stdio only).
+    pub fn discover_catalog(
+        server_names: &[String],
+        extra_env: &HashMap<String, String>,
+        max_tools: usize,
+    ) -> Vec<DiscoveredMcpTool> {
+        let mut out = Vec::new();
+        for server in server_names {
+            if out.len() >= max_tools {
+                break;
+            }
+            let Ok(tools) = Self::list_local_tools(server, extra_env) else {
+                continue;
+            };
+            for tool in tools {
+                if !model_visible(&tool) {
+                    continue;
+                }
+                if out.len() >= max_tools {
+                    break;
+                }
+                let Some(name) = tool.get("name").and_then(Value::as_str).map(str::trim) else {
+                    continue;
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let description = tool
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                out.push(DiscoveredMcpTool {
+                    server: server.clone(),
+                    tool: name.to_string(),
+                    description,
+                    native_name: native_mcp_tool_name(server, name),
+                    effect: tool_effect(&tool, name),
+                });
+            }
+        }
+        out
     }
 
     fn handle_with_config<F>(
@@ -89,6 +260,9 @@ impl McpGatewayService {
                 .cloned()
                 .unwrap_or_default()
             {
+                if !model_visible(&tool) {
+                    continue;
+                }
                 let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_string)
                 else {
                     continue;
@@ -112,6 +286,29 @@ impl McpGatewayService {
         }
         Ok(result)
     }
+}
+
+pub(crate) fn model_visible(tool: &Value) -> bool {
+    tool.pointer("/_meta/ui/visibility")
+        .and_then(Value::as_array)
+        .is_none_or(|values| values.iter().any(|value| value == "model"))
+}
+
+pub(crate) fn app_visible(tool: &Value) -> bool {
+    tool.pointer("/_meta/ui/visibility")
+        .and_then(Value::as_array)
+        .is_none_or(|values| values.iter().any(|value| value == "app"))
+}
+
+pub(crate) fn ui_resource_uri(tool: &Value) -> Option<&str> {
+    tool.pointer("/_meta/ui/resourceUri")
+        .or_else(|| tool.pointer("/_meta/ui~1resourceUri"))
+        .and_then(Value::as_str)
+        .filter(|uri| uri.starts_with("ui://") && uri.len() <= 2048)
+}
+
+pub(crate) fn ui_capabilities() -> Value {
+    json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}})
 }
 
 fn split_qualified(value: &str) -> Option<(&str, &str)> {
@@ -139,11 +336,34 @@ fn safe_name(value: &str) -> String {
         .collect()
 }
 
+fn merge_extra_env(config: &mut Value, extra_env: &HashMap<String, String>) {
+    if extra_env.is_empty() {
+        return;
+    }
+    let Some(object) = config.as_object_mut() else {
+        return;
+    };
+    let env = object
+        .entry("env")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(env) = env.as_object_mut() else {
+        return;
+    };
+    for (key, value) in extra_env {
+        // Per-session credentials come from the encrypted integration store
+        // and must replace host placeholders or stale inherited tokens.
+        env.insert(key.clone(), Value::String(value.clone()));
+    }
+}
+
 fn local_config(server: &str) -> AppResult<Value> {
     let workspace = WorkspaceService::new();
     let config = workspace
         .read_mcp_server_config(server)
         .ok_or_else(|| AppError::NotFound(format!("Serveur MCP {server} introuvable")))?;
+    if config["disabled"] == true || config["enabled"] == false {
+        return Err(AppError::PermissionDenied("Ce serveur MCP est désactivé.".into()));
+    }
     if config.get("url").is_some()
         || config
             .get("command")
@@ -159,99 +379,7 @@ fn local_config(server: &str) -> AppResult<Value> {
 }
 
 fn exchange(config: &Value, method: &str, params: Value) -> AppResult<Value> {
-    // A remote client must not be able to create an unbounded number of local
-    // MCP processes. Calls are short-lived and deliberately serialized.
-    let _execution = MCP_GATEWAY_EXECUTION
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let command = config
-        .get("command")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::ValidationFailed("Commande MCP absente".into()))?;
-    let args = config
-        .get("args")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .collect::<Vec<_>>();
-    let cwd = config.get("cwd").and_then(Value::as_str).unwrap_or(".");
-    let mut process = Command::new(command);
-    process
-        .args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .env(
-            "PATH",
-            "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        )
-        .env("HOME", dirs::home_dir().unwrap_or_default());
-    if let Some(env) = config.get("env").and_then(Value::as_object) {
-        for (key, value) in env {
-            if let Some(value) = value.as_str() {
-                process.env(key, value);
-            }
-        }
-    }
-    let mut child = process
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AppError::Io(format!("Impossible de démarrer le MCP {command}: {e}")))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| AppError::Io("stdin MCP indisponible".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::Io("stdout MCP indisponible".into()))?;
-    writeln!(stdin, "{}", json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bob-work-gateway","version":"1.0.0"}}})).map_err(|e| AppError::Io(e.to_string()))?;
-    writeln!(
-        stdin,
-        "{}",
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
-    )
-    .map_err(|e| AppError::Io(e.to_string()))?;
-    writeln!(
-        stdin,
-        "{}",
-        json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})
-    )
-    .map_err(|e| AppError::Io(e.to_string()))?;
-    stdin.flush().map_err(|e| AppError::Io(e.to_string()))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-        {
-            if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                if value.get("id").and_then(Value::as_i64) == Some(2) {
-                    let _ = tx.send(value);
-                    break;
-                }
-            }
-        }
-    });
-    let response = rx
-        .recv_timeout(Duration::from_secs(15))
-        .map_err(|_| AppError::Io("Délai dépassé lors de l’appel MCP.".into()));
-    let _ = child.kill();
-    let _ = child.wait();
-    let response = response?;
-    if let Some(error) = response.get("error") {
-        return Err(AppError::Io(
-            error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("Erreur MCP")
-                .into(),
-        ));
-    }
-    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    stdio::exchange(config, method, params)
 }
 
 #[cfg(test)]
@@ -263,11 +391,58 @@ mod tests {
             external_name("my-server", "read.file"),
             "my_server__read_file__978ad942"
         );
+        assert_eq!(
+            native_mcp_tool_name("bob-work-github", "gh_status"),
+            "mcp__bob_work_github__gh_status"
+        );
     }
     #[test]
     fn qualified_allowlist_is_strict() {
         assert_eq!(split_qualified("server::tool"), Some(("server", "tool")));
         assert!(split_qualified("tool").is_none());
+    }
+
+    #[test]
+    fn session_credentials_replace_host_placeholders() {
+        let mut config = json!({
+            "env": {
+                "GITHUB_TOKEN": "${env:GITHUB_TOKEN}",
+                "UNCHANGED": "value"
+            }
+        });
+        let extra = HashMap::from([("GITHUB_TOKEN".to_string(), "fresh-token".to_string())]);
+        merge_extra_env(&mut config, &extra);
+        assert_eq!(config["env"]["GITHUB_TOKEN"], "fresh-token");
+        assert_eq!(config["env"]["UNCHANGED"], "value");
+    }
+
+    #[test]
+    fn classifies_each_mcp_tool_by_its_own_effect() {
+        assert_eq!(
+            tool_effect(
+                &json!({"annotations":{"readOnlyHint":true}}),
+                "create_pull_request"
+            ),
+            McpToolEffect::Read,
+        );
+        assert_eq!(
+            tool_effect(&json!({}), "get_pull_request"),
+            McpToolEffect::Read
+        );
+        assert_eq!(
+            tool_effect(&json!({}), "create_pull_request"),
+            McpToolEffect::Write
+        );
+        assert_eq!(
+            tool_effect(&json!({}), "merge_pull_request"),
+            McpToolEffect::Destructive
+        );
+        assert_eq!(tool_effect(&json!({}), "select_rows"), McpToolEffect::Read);
+        assert_eq!(tool_effect(&json!({}), "update_rows"), McpToolEffect::Write);
+        assert_eq!(
+            tool_effect(&json!({}), "delete_rows"),
+            McpToolEffect::Destructive
+        );
     }
 
     #[test]
@@ -286,7 +461,7 @@ mod tests {
         let response = exchange(
             &json!({
                 "command": "/bin/sh",
-                "args": ["-c", "IFS= read -r a; IFS= read -r b; IFS= read -r c; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}'"],
+                "args": ["-c", "IFS= read -r a; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'; IFS= read -r b; IFS= read -r c; printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}'"],
                 "cwd": "/tmp"
             }),
             "tools/list",

@@ -29,7 +29,9 @@ impl OrcaCliService {
                 continue;
             }
             match Self::probe_orca_cli(&path_str) {
-                ProbeResult::Ok { supports_skills_get } => {
+                ProbeResult::Ok {
+                    supports_skills_get,
+                } => {
                     return OrcaCliStatus {
                         installed: true,
                         path: Some(path_str),
@@ -37,7 +39,8 @@ impl OrcaCliService {
                         message: if supports_skills_get {
                             "Orca CLI detected. Use @skill:orca-cli or @skill:orchestration.".into()
                         } else {
-                            "Orca CLI detected (older build). Update Orca for `skills get` guides.".into()
+                            "Orca CLI detected (older build). Update Orca for `skills get` guides."
+                                .into()
                         },
                     };
                 }
@@ -49,7 +52,9 @@ impl OrcaCliService {
             installed: false,
             path: None,
             supports_skills_get: false,
-            message: "Orca CLI not found. Install Orca to use @skill:orca-cli and @skill:orchestration.".into(),
+            message:
+                "Orca CLI not found. Install Orca to use @skill:orca-cli and @skill:orchestration."
+                    .into(),
         }
     }
 
@@ -89,14 +94,13 @@ impl OrcaCliService {
         if is_app_bundle_gui_path(&raw) {
             return true;
         }
-        path.canonicalize()
-            .ok()
-            .is_some_and(|resolved| is_app_bundle_gui_path(&resolved.to_string_lossy().replace('\\', "/")))
+        path.canonicalize().ok().is_some_and(|resolved| {
+            is_app_bundle_gui_path(&resolved.to_string_lossy().replace('\\', "/"))
+        })
     }
 
     fn looks_like_gnome_orca(path: &str) -> bool {
-        std::env::consts::OS == "linux"
-            && (path == "/usr/bin/orca" || path.ends_with("/bin/orca"))
+        std::env::consts::OS == "linux" && (path == "/usr/bin/orca" || path.ends_with("/bin/orca"))
     }
 
     /// Probe with `--help` only. `orca status` talks to the running app and
@@ -169,9 +173,15 @@ mod tests {
 
     #[test]
     fn skips_macos_app_bundle_gui_executables() {
-        assert!(is_app_bundle_gui_path("/Applications/Orca.app/Contents/MacOS/orca"));
-        assert!(is_app_bundle_gui_path("/Applications/Orca.app/Contents/MacOS/Orca"));
-        assert!(is_app_bundle_gui_path("/Applications/Codex.app/Contents/MacOS/orca"));
+        assert!(is_app_bundle_gui_path(
+            "/Applications/Orca.app/Contents/MacOS/orca"
+        ));
+        assert!(is_app_bundle_gui_path(
+            "/Applications/Orca.app/Contents/MacOS/Orca"
+        ));
+        assert!(is_app_bundle_gui_path(
+            "/Applications/Codex.app/Contents/MacOS/orca"
+        ));
         assert!(!is_app_bundle_gui_path(
             "/Applications/Orca.app/Contents/Resources/bin/orca"
         ));

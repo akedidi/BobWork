@@ -1,7 +1,7 @@
 import React from 'react'
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native'
 import { Ionicons } from '@expo/vector-icons'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 
 type TopBarProps = {
   title: string
@@ -12,6 +12,9 @@ type TopBarProps = {
 }
 
 export function TopBar({ title, subtitle, subtitleLeading, onBack, action }: TopBarProps) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   return (
     <View style={styles.bar}>
       {onBack ? (
@@ -25,7 +28,7 @@ export function TopBar({ title, subtitle, subtitleLeading, onBack, action }: Top
   )
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   bar: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.background },
   logo: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
   logoImage: { width: 34, height: 34 },

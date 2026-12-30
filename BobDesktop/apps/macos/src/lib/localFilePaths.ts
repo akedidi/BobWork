@@ -13,11 +13,17 @@ const ABSOLUTE_PATH_RE = new RegExp(
 
 function cleanCandidate(raw: string): string {
   let cleaned = raw.replace(/[),.;:]+$/g, '').trim()
-  // `file:///Users/...` and accidental `///Users/...` (regex matched after `file:`)
-  // must become a real absolute path or the UI existence check drops the preview.
-  if (/^file:/i.test(cleaned)) {
-    cleaned = cleaned.replace(/^file:\/\//i, '')
-    cleaned = cleaned.replace(/^localhost/i, '')
+  // WebKit resolves markdown destinations such as `/Users/a/Library/Application
+  // Support/file.pptx` against the Tauri document origin. Convert every local
+  // scheme back to a real filesystem path before existence and preview checks.
+  const localUrl = cleaned.match(/^(?:file|tauri|asset):\/\/(?:localhost)?(\/.*)$/i)
+  if (localUrl) {
+    cleaned = localUrl[1]
+  } else if (/^file:/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^file:\/\//i, '').replace(/^localhost/i, '')
+  }
+  if (cleaned.startsWith('/') || cleaned.startsWith('~/')) {
+    try { cleaned = decodeURIComponent(cleaned) } catch { /* keep malformed input unchanged */ }
   }
   if (/^\/{2,}/.test(cleaned)) {
     cleaned = cleaned.replace(/^\/+/, '/')

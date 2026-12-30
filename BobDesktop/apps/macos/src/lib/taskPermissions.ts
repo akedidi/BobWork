@@ -1,4 +1,5 @@
 import type { BobMode } from '@bob-work/shared-types'
+import { AGNO_MODES } from './agnoModes'
 
 export type TaskPermissionId =
   | 'read'
@@ -53,6 +54,16 @@ export const DEFAULT_TASK_APPROVAL: TaskApprovalSettings = {
   ],
 }
 
+/** Execution baseline; Ask and Plan use their own restricted mode groups. */
+export const AGENT_MODE_FOR_PERMISSIONS: BobMode = {
+  slug: 'agent',
+  name: 'Agent',
+  description: 'Agent',
+  groups: ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode'],
+  builtin: true,
+  source: 'defaults',
+}
+
 export function getVisibleTaskPermissions(mode: BobMode | undefined, forbidden: TaskPermissionId[] = []) {
   const forbiddenSet = new Set(forbidden)
   const allowedByMode = mode?.groups?.length
@@ -66,9 +77,17 @@ export function getVisibleTaskPermissions(mode: BobMode | undefined, forbidden: 
   })
 }
 
+/** Restrict a submitted task without erasing the user's preferences for other modes. */
+export function taskPermissionIdsForMode(slug: string): TaskPermissionId[] {
+  const canonical = slug === 'quick_chat' ? 'ask' : slug === 'planning' ? 'plan' : slug
+  return getVisibleTaskPermissions(AGNO_MODES.find(mode => mode.slug === canonical)).map(item => item.id)
+}
+
 export function forbiddenTaskPermissionIds(options: {
   mcpEnabled: boolean
   subagentsEnabled: boolean
+  /** @deprecated Agno and Bob share the same checklist; ignored. */
+  icaRuntime?: boolean
 }): TaskPermissionId[] {
   const forbidden: TaskPermissionId[] = []
   if (!options.mcpEnabled) forbidden.push('mcp')

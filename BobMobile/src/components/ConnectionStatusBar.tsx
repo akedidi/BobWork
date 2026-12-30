@@ -1,9 +1,12 @@
 import React, { useContext } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { AppContext } from '../context/AppContext'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 
 export function ConnectionStatusBar({ action }: { action?: React.ReactNode }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { connected, t } = useContext(AppContext)
 
   return (
@@ -17,7 +20,7 @@ export function ConnectionStatusBar({ action }: { action?: React.ReactNode }) {
   )
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   bar: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.background },
   status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dot: { width: 9, height: 9, borderRadius: 99, backgroundColor: colors.accent, shadowColor: colors.accent, shadowOpacity: .55, shadowRadius: 5 },

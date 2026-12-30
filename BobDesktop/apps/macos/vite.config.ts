@@ -4,14 +4,30 @@ import react from "@vitejs/plugin-react";
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+const supportedAgents = ['bob', 'ica', 'ollama', 'custom'] as const;
+const rawAgentSupport = (process.env.BOB_WORK_AGENT_SUPPORT || process.env.VITE_BOB_AGENT_SUPPORT || 'all').trim().toLowerCase();
+const configuredAgents = rawAgentSupport === 'all'
+  ? [...supportedAgents]
+  : rawAgentSupport.split(',').map(value => value.trim()).filter(Boolean);
+const invalidAgents = configuredAgents.filter(value => !supportedAgents.includes(value as typeof supportedAgents[number]));
+if (configuredAgents.length === 0 || invalidAgents.length > 0) {
+  throw new Error(`BOB_WORK_AGENT_SUPPORT must be "all" or a comma-separated subset of ${supportedAgents.join(', ')}; invalid: ${invalidAgents.join(', ') || '(empty)'}`);
+}
+const agentSupport = rawAgentSupport === 'all' ? 'all' : [...new Set(configuredAgents)].join(',');
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react()],
+  define: {
+    'import.meta.env.VITE_BOB_AGENT_SUPPORT': JSON.stringify(agentSupport),
+  },
   test: {
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test-setup.ts'],
-    exclude: ['**/node_modules/**', '**/src-tauri/**'],
+    // The updater check is a standalone Node assertion script invoked by
+    // `pnpm verify:updater`; it is not a Vitest suite.
+    exclude: ['**/node_modules/**', '**/src-tauri/**', '**/scripts/updater-endpoint.test.mjs'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'html'],
@@ -47,7 +63,8 @@ export default defineConfig(async () => ({
         manualChunks(id) {
           if (id.includes('/echarts-gl@')) return 'runtime-echarts-gl'
           if (id.includes('/echarts@') || id.includes('/zrender@')) return 'runtime-echarts'
-          if (id.includes('/plotly.js-dist-min@')) return 'runtime-plotly'
+          if (id.includes('/plotly.js-basic-dist-min@')) return 'runtime-plotly-basic'
+          if (id.includes('/plotly.js-gl3d-dist-min@')) return 'runtime-plotly-gl3d'
           if (id.includes('/three@')) return 'runtime-three'
           return undefined
         },

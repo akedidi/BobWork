@@ -8,6 +8,13 @@ import {
 } from './localFilePaths'
 
 describe('localFilePaths', () => {
+  it('decodes Tauri-resolved local markdown links before previewing', () => {
+    expect(resolveDurableLocalPath(
+      'tauri://localhost/Users/test/Library/Application%20Support/Bob%20Work/report.pptx',
+      '/Users/test',
+    )).toBe('/Users/test/Library/Application Support/Bob Work/report.pptx')
+  })
+
   it('extracts absolute pptx paths from Bob replies', () => {
     const text = '📂 Chemin absolu : /Users/aniskedidi/Desktop/IBM_AXA_Brief_Mission.pptx (Double-clic)'
     expect(extractLocalFilePaths(text)).toEqual([

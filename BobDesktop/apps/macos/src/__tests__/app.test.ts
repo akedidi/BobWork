@@ -239,6 +239,7 @@ describe('ipc wrappers', () => {
 
     // Plugins
     expect(typeof ipc.getPlugins).toBe('function')
+    expect(typeof ipc.getPluginSkills).toBe('function')
     expect(typeof ipc.installPlugin).toBe('function')
     expect(typeof ipc.validatePlugin).toBe('function')
 
@@ -302,6 +303,13 @@ describe('ipc wrappers', () => {
       message: 'Hello',
       mode: 'quick_chat',
       projectId: undefined,
+      attachmentPaths: undefined,
+      resumeTaskId: undefined,
+      approvedPluginIds: undefined,
+      taskApproval: undefined,
+      agentProvider: undefined,
+      icaModel: undefined,
+      icaReasoningEffort: undefined,
     })
   })
 

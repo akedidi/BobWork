@@ -122,13 +122,17 @@ function parseStep(value: unknown, index: number): ExecutionPlanStep | undefined
 }
 
 /** Return the latest complete plan snapshot emitted by Bob Shell. */
-export function executionPlanFromActivities(activities: PlanActivity[] | undefined): ExecutionPlan | null {
+export function executionPlanFromActivities(activities: PlanActivity[] | undefined, mode = 'agent'): ExecutionPlan | null {
   let latest: ExecutionPlan | null = null
+  let activityMode = mode.trim().toLowerCase()
   for (const activity of activities ?? []) {
+    const recordedMode = textValue(activity.payload ?? {}, ['mode'])
+    if (recordedMode) activityMode = recordedMode.trim().toLowerCase()
     // Bob Shell can finish successfully before emitting one last todo snapshot.
-    // A successful terminal event is authoritative: the response has finished,
-    // so stale running/pending statuses from the previous snapshot are complete.
-    if (latest && ['run_finished', 'session_completed'].includes(activity.eventType ?? '')) {
+    // Plan completes a proposal, leaving its future implementation work pending.
+    const implementationMode = !['plan', 'planning'].includes(activityMode)
+    const success = ['success', 'ok', 'completed'].includes(String(activity.payload?.status ?? ''))
+    if (latest && implementationMode && success && ['run_finished', 'session_completed'].includes(activity.eventType ?? '')) {
       const completedPlan: ExecutionPlan = latest
       latest = {
         ...completedPlan,

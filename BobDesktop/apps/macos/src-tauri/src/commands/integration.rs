@@ -98,7 +98,7 @@ pub async fn start_integration_oauth(
 ) -> Result<OAuthStartResult, AppError> {
     if integration_id == "monday" {
         return Err(AppError::ValidationFailed(
-            "Monday.com utilise un jeton API personnel. Collez votre Personal API Token depuis la carte d’intégration.".into(),
+            "Monday.com utilise un jeton API. Collez-le depuis la carte d’intégration.".into(),
         ));
     }
     let provider = IntegrationOAuthService::provider_for(&integration_id)
@@ -308,11 +308,7 @@ pub async fn connect_integration_ssh(
     }
     let auth = crate::services::github_ssh::probe_github_ssh_auth()?;
     let oauth = IntegrationOAuthService::new();
-    oauth.store_github_ssh_connection(
-        &auth.username,
-        &auth.gh_token,
-        account_label.as_deref(),
-    )?;
+    oauth.store_github_ssh_connection(&auth.username, &auth.gh_token, account_label.as_deref())?;
     if let Some(secret_id) = legacy_secret_id(&integration_id) {
         bob_service.set_session_secret(secret_id, auth.gh_token)?;
     }
@@ -393,6 +389,7 @@ pub async fn e2e_connect_integration(
     Ok(status)
 }
 
+#[cfg(feature = "e2e")]
 #[tauri::command]
 pub async fn e2e_seed_oauth_token(
     provider: String,

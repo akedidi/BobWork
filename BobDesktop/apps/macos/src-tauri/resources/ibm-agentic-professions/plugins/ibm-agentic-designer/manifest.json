@@ -31,6 +31,17 @@
     "responsive.design",
     "visualization.shared"
   ],
+  "deliveryContract": {
+    "rules": [
+      {
+        "whenAny": ["maquette", "wireframe", "interface", "design", "mockup", "prototype"],
+        "requireAction": true,
+        "requiresWorkspaceChange": true,
+        "requireDesignIr": true,
+        "requiredFormats": ["html"]
+      }
+    ]
+  },
   "skills": [
     {
       "name": "ux-research",

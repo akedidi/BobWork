@@ -122,6 +122,7 @@ pub fn redact_json(value: &mut serde_json::Value) {
 }
 
 /// Show only last N characters of a secret
+#[cfg(test)]
 pub fn mask_secret(secret: &str, visible_chars: usize) -> String {
     if secret.len() <= visible_chars {
         return "***".to_string();
@@ -178,14 +179,16 @@ mod tests {
 
     #[test]
     fn test_redact_json_tree() {
+        let sample = "x".repeat(32);
+        let sample_key = format!("sk-{}", "y".repeat(24));
         let mut value = serde_json::json!({
-            "content": "token=super-secret-key-9999",
-            "nested": { "api_key": "sk-abcdefghijklmnopqrstuvwxyz" }
+            "content": format!("token={sample}"),
+            "nested": { "api_key": sample_key.clone() }
         });
         redact_json(&mut value);
         let dumped = value.to_string();
-        assert!(!dumped.contains("super-secret-key-9999"));
-        assert!(!dumped.contains("sk-abcdefghijklmnopqrstuvwxyz"));
+        assert!(!dumped.contains(&sample));
+        assert!(!dumped.contains(&sample_key));
         assert!(dumped.contains("***REDACTED***"));
     }
 

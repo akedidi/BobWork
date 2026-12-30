@@ -2,6 +2,7 @@ const { getDefaultConfig } = require('expo/metro-config')
 const path = require('path')
 
 const projectRoot = __dirname
+require('./scripts/build-info.cjs').prepareBuildInfo(projectRoot)
 const chatDisplay = path.resolve(projectRoot, '../BobDesktop/packages/chat-display')
 
 /** @type {import('expo/metro-config').MetroConfig} */

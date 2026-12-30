@@ -101,6 +101,19 @@ describe('ApprovalOverlay', () => {
     })
   })
 
+  it('répond à une permission ACP sans élargir les permissions de la tâche', async () => {
+    mocks.resolveApproval.mockResolvedValue(undefined)
+    const view = render(<ApprovalOverlay approval={{ ...approval, id: 'acp-1', actionType: 'acp.edit' }} />)
+    expect(screen.queryByRole('button', { name: /Autoriser Edit|Autoriser la tâche|Toujours autoriser/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Autoriser une fois/ }))
+    await waitFor(() => expect(mocks.resolveApproval).toHaveBeenCalledWith('acp-1', { decision: 'approved', permissionDuration: 'once' }))
+    expect(mocks.togglePermission).not.toHaveBeenCalled()
+    view.unmount()
+    render(<ApprovalOverlay approval={{ ...approval, id: 'acp-2', actionType: 'acp.execute' }} />)
+    fireEvent.click(screen.getByRole('button', { name: /Refuser/ }))
+    await waitFor(() => expect(mocks.resolveApproval).toHaveBeenCalledWith('acp-2', { decision: 'denied', permissionDuration: undefined }))
+  })
+
   it('affiche une erreur FR et permet de fermer si resolve échoue', async () => {
     mocks.resolveApproval.mockRejectedValue(new Error('IPC down'))
     render(<ApprovalOverlay approval={approval} />)

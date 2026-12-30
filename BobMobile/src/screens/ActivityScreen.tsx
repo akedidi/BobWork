@@ -3,7 +3,7 @@ import React, { useContext, useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native'
 import { ConnectionStatusBar } from '../components/ConnectionStatusBar'
 import { AppContext } from '../context/AppContext'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { BobTask, Project } from '../types'
 import { AutomationsScreen } from './AutomationsScreen'
 import { modeLabel, taskStateLabel } from '../labels'
@@ -12,6 +12,9 @@ import { formatDateTime } from '../i18n'
 const activeStates = new Set(['starting', 'running', 'queued', 'awaiting_info', 'awaiting_approval', 'paused'])
 
 export function ActivityScreen({ onOpenTask }: { onOpenTask: (task: BobTask) => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, history, historyError, historyLoading, refreshHistory, language, t } = useContext(AppContext)
   const [refreshing, setRefreshing] = useState(false)
   const [actionBusy, setActionBusy] = useState<string | null>(null)
@@ -79,13 +82,13 @@ export function ActivityScreen({ onOpenTask }: { onOpenTask: (task: BobTask) => 
   )
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   list: { padding: 16, paddingBottom: 90 }, emptyList: { flexGrow: 1 }, header: { flexDirection: 'row', alignItems: 'center', gap: 11 }, grow: { flex: 1 },
   icon: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.surfaceRaised, alignItems: 'center', justifyContent: 'center' }, activeIcon: { backgroundColor: colors.accentSoft },
   objective: { color: colors.text, fontSize: 14, lineHeight: 19, fontWeight: '800' }, meta: { color: colors.textMuted, fontSize: 11, marginTop: 4 },
   badge: { maxWidth: 104, minWidth: 0, borderRadius: 14, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: colors.surfaceRaised }, activeBadge: { backgroundColor: colors.accentSoft }, badgeText: { flexShrink: 1, color: colors.textMuted, fontSize: 10, lineHeight: 13, fontWeight: '800', textAlign: 'center' }, activeText: { color: colors.accent },
   summary: { color: colors.textMuted, fontSize: 12, lineHeight: 18, marginTop: 12 },
-  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 11 }, action: { minHeight: 33, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 9, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, actionText: { flexShrink: 1, color: colors.accent, fontSize: 10, fontWeight: '800', textAlign: 'center' }, stop: { borderColor: '#5A2634', backgroundColor: '#26131A' }, stopText: { color: colors.danger, fontSize: 10, fontWeight: '900' },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 11 }, action: { minHeight: 33, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 9, borderRadius: 9, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, actionText: { flexShrink: 1, color: colors.accent, fontSize: 10, fontWeight: '800', textAlign: 'center' }, stop: { borderColor: '#5A2634', backgroundColor: colors.surfaceRaised }, stopText: { color: colors.danger, fontSize: 10, fontWeight: '900' },
   date: { color: colors.textMuted, fontSize: 10, marginTop: 9, opacity: .75 },
   segments: { flexDirection: 'row', gap: 6, marginHorizontal: 16, marginBottom: 4, padding: 4, borderRadius: 12, backgroundColor: colors.surfaceRaised }, segment: { flex: 1, minHeight: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 9 }, segmentActive: { backgroundColor: colors.surface }, segmentText: { color: colors.textMuted, fontSize: 12, fontWeight: '700' }, segmentTextActive: { color: colors.accent },
 })

@@ -4,7 +4,7 @@
 
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::models::plugin::{CreatePluginInput, Plugin, PluginValidationResult};
+use crate::models::plugin::{CreatePluginInput, Plugin, PluginSkillText, PluginValidationResult};
 use crate::services::plugin_deploy::PluginDeployService;
 use crate::services::plugin_extensions::PluginExtensionService;
 use crate::services::plugin_mcp::PluginMcpService;
@@ -38,6 +38,9 @@ impl PluginService {
         self.ensure_packaged_work_plugins(db)?;
         self.promote_legacy_cloud_architect(db)?;
         self.promote_legacy_ibm_agentic_plugins(db)?;
+        if let Err(error) = crate::services::ica_catalog::retire_legacy_ica_plugins(db) {
+            warn!("Unable to retire legacy ICA plugins: {error}");
+        }
         for builtin in builtin_document_plugins() {
             let now = Utc::now().to_rfc3339();
             let Some(existing) = self.get_by_id(db, builtin.id)? else {
@@ -760,12 +763,7 @@ impl PluginService {
             return Ok(manifest);
         }
         runtime_manager.register_plugin_requirements(db, plugin_id, &manifest)?;
-        let handle = runtime_manager.resolve_capability(
-            db,
-            plugin_id,
-            &manifest,
-            capability,
-        )?;
+        let handle = runtime_manager.resolve_capability(db, plugin_id, &manifest, capability)?;
         let pythonpath = handle
             .environment
             .iter()
@@ -775,7 +773,9 @@ impl PluginService {
             .executable
             .clone()
             .unwrap_or_else(|| "python3".into());
-        let Some(servers) = manifest.get_mut("mcpServers").and_then(|value| value.as_object_mut())
+        let Some(servers) = manifest
+            .get_mut("mcpServers")
+            .and_then(|value| value.as_object_mut())
         else {
             return Ok(manifest);
         };
@@ -788,9 +788,7 @@ impl PluginService {
                 serde_json::Value::String(python_command.clone()),
             );
             if let Some(pythonpath) = pythonpath.as_ref() {
-                let env = config
-                    .entry("env")
-                    .or_insert_with(|| serde_json::json!({}));
+                let env = config.entry("env").or_insert_with(|| serde_json::json!({}));
                 if let Some(object) = env.as_object_mut() {
                     object.insert(
                         "PYTHONPATH".into(),
@@ -1362,6 +1360,14 @@ impl PluginService {
     }
 
     fn normalize_prompt_created_manifest(object: &mut serde_json::Map<String, serde_json::Value>) {
+        let has_version = object
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|version| !version.trim().is_empty());
+        if !has_version {
+            object.insert("version".into(), serde_json::Value::String("1.0.0".into()));
+        }
+
         if let Some(permissions) = object
             .get_mut("permissions")
             .and_then(serde_json::Value::as_array_mut)
@@ -1384,7 +1390,10 @@ impl PluginService {
                 let Some(object) = item.as_object() else {
                     return false;
                 };
-                object.get("id").and_then(serde_json::Value::as_str).is_some()
+                object
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
                     && object
                         .get("kind")
                         .and_then(serde_json::Value::as_str)
@@ -1454,6 +1463,253 @@ impl PluginService {
                 }
             }
         }
+    }
+
+    /// Live SKILL.md bodies for skills bundled in this plugin (nested or declared).
+    /// Plugin packs are skipped by the Skills catalog, so the plugin detail UI
+    /// reads them here instead of stuffing markdown into `get_plugins`.
+    pub fn skill_texts(&self, plugin: &Plugin) -> Vec<PluginSkillText> {
+        let bundle_dir = match PluginMcpService::bundle_dir(&plugin.manifest) {
+            Ok(path) if path.is_dir() => path,
+            _ => return vec![],
+        };
+        let mut skills = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        if let Some(array) = plugin
+            .manifest
+            .get("skills")
+            .and_then(serde_json::Value::as_array)
+        {
+            for skill in array {
+                if let Some(path) = skill.as_str() {
+                    let path = path.trim();
+                    if path.is_empty() {
+                        continue;
+                    }
+                    if path.contains('/') || path.to_ascii_lowercase().ends_with(".md") {
+                        Self::push_skill_text(
+                            &bundle_dir,
+                            &mut skills,
+                            &mut seen,
+                            None,
+                            None,
+                            None,
+                            Some(path),
+                        );
+                    } else {
+                        Self::push_skill_text(
+                            &bundle_dir,
+                            &mut skills,
+                            &mut seen,
+                            Some(path),
+                            None,
+                            None,
+                            None,
+                        );
+                    }
+                    continue;
+                }
+                let Some(skill_object) = skill.as_object() else {
+                    continue;
+                };
+                let path = skill_object
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let name = skill_object
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let display_name = skill_object
+                    .get("displayName")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                let description = skill_object
+                    .get("description")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty());
+                Self::push_skill_text(
+                    &bundle_dir,
+                    &mut skills,
+                    &mut seen,
+                    name,
+                    display_name,
+                    description,
+                    path,
+                );
+            }
+        }
+
+        if let Some(allowed) = plugin
+            .manifest
+            .get("specializedMode")
+            .and_then(|value| value.get("allowedSkills"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for skill in allowed {
+                if let Some(name) = skill
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    Self::push_skill_text(
+                        &bundle_dir,
+                        &mut skills,
+                        &mut seen,
+                        Some(name),
+                        None,
+                        None,
+                        None,
+                    );
+                }
+            }
+        }
+
+        let skills_root = bundle_dir.join("skills");
+        if skills_root.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&skills_root) {
+                for entry in entries.filter_map(Result::ok) {
+                    let skill_dir = entry.path();
+                    if !skill_dir.is_dir() {
+                        continue;
+                    }
+                    let skill_file = skill_dir.join("SKILL.md");
+                    if !skill_file.is_file() {
+                        continue;
+                    }
+                    let relative =
+                        format!("skills/{}/SKILL.md", entry.file_name().to_string_lossy());
+                    Self::push_skill_text(
+                        &bundle_dir,
+                        &mut skills,
+                        &mut seen,
+                        None,
+                        None,
+                        None,
+                        Some(&relative),
+                    );
+                }
+            }
+        }
+
+        skills
+    }
+
+    fn push_skill_text(
+        bundle_dir: &Path,
+        skills: &mut Vec<PluginSkillText>,
+        seen: &mut std::collections::HashSet<String>,
+        name: Option<&str>,
+        display_name: Option<&str>,
+        description: Option<&str>,
+        path: Option<&str>,
+    ) {
+        let fallback_name = name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .or_else(|| path.map(Self::skill_name_from_path))
+            .unwrap_or_default();
+        if fallback_name.is_empty() {
+            return;
+        }
+        let path_key = path
+            .map(|value| value.replace('\\', "/").to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        if seen.contains(&fallback_name.to_ascii_lowercase())
+            || path_key.as_deref().is_some_and(|key| seen.contains(key))
+        {
+            return;
+        }
+        seen.insert(fallback_name.to_ascii_lowercase());
+        if let Some(path_key) = path_key.as_deref() {
+            seen.insert(path_key.to_ascii_lowercase());
+            seen.insert(Self::skill_name_from_path(path_key).to_ascii_lowercase());
+        }
+
+        let (resolved_path, markdown) = Self::read_skill_markdown(bundle_dir, path, &fallback_name);
+        if let Some(resolved) = resolved_path.as_deref() {
+            seen.insert(resolved.replace('\\', "/").to_ascii_lowercase());
+            seen.insert(Self::skill_name_from_path(resolved).to_ascii_lowercase());
+        }
+        let (frontmatter_name, frontmatter_description) = markdown
+            .as_deref()
+            .map(Self::skill_frontmatter_name_description)
+            .unwrap_or((None, None));
+        if let Some(frontmatter_name) = frontmatter_name.as_deref() {
+            seen.insert(frontmatter_name.to_ascii_lowercase());
+        }
+        let name = frontmatter_name.unwrap_or_else(|| fallback_name.clone());
+        skills.push(PluginSkillText {
+            name: name.clone(),
+            display_name: display_name
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .unwrap_or(name),
+            description: description
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .or(frontmatter_description)
+                .unwrap_or_default(),
+            path: resolved_path.or_else(|| path.map(|value| value.replace('\\', "/"))),
+            content: markdown
+                .as_deref()
+                .map(Self::skill_body)
+                .unwrap_or_default(),
+        });
+    }
+
+    fn read_skill_markdown(
+        bundle_dir: &Path,
+        path: Option<&str>,
+        name: &str,
+    ) -> (Option<String>, Option<String>) {
+        let mut candidates = Vec::new();
+        if let Some(relative) = path.map(str::trim).filter(|value| !value.is_empty()) {
+            if let Some(file) = Self::skill_file_in_bundle(bundle_dir, relative) {
+                candidates.push((relative.replace('\\', "/"), file));
+            }
+        }
+        let nested = format!("skills/{name}/SKILL.md");
+        if let Some(file) = Self::skill_file_in_bundle(bundle_dir, &nested) {
+            candidates.push((nested, file));
+        }
+        for (relative, file) in candidates {
+            if file.is_file() {
+                if let Ok(markdown) = std::fs::read_to_string(&file) {
+                    return (Some(relative), Some(markdown));
+                }
+            }
+        }
+        (
+            path.map(|value| value.replace('\\', "/"))
+                .filter(|value| !value.is_empty()),
+            None,
+        )
+    }
+
+    fn skill_file_in_bundle(bundle_dir: &Path, relative: &str) -> Option<PathBuf> {
+        let normalized = relative.trim().replace('\\', "/");
+        if normalized.is_empty() {
+            return None;
+        }
+        if Path::new(&normalized).is_absolute() {
+            return None;
+        }
+        if normalized
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return None;
+        }
+        Some(bundle_dir.join(normalized))
     }
 
     /// Turn prompt-created `skills: ["skills/foo/SKILL.md"]` (or bare names) into the
@@ -1570,10 +1826,8 @@ impl PluginService {
                     if !skill_file.is_file() {
                         continue;
                     }
-                    let relative = format!(
-                        "skills/{}/SKILL.md",
-                        entry.file_name().to_string_lossy()
-                    );
+                    let relative =
+                        format!("skills/{}/SKILL.md", entry.file_name().to_string_lossy());
                     let meta = Self::nested_skill_meta(bundle_dir, &relative);
                     Self::push_manifest_skill(
                         &mut enriched,
@@ -1617,10 +1871,7 @@ impl PluginService {
             }),
         );
         if !description.is_empty() {
-            entry.insert(
-                "description".into(),
-                serde_json::Value::String(description),
-            );
+            entry.insert("description".into(), serde_json::Value::String(description));
         }
         if let Some(path) = path.filter(|value| !value.is_empty()) {
             entry.insert("path".into(), serde_json::Value::String(path));
@@ -1649,7 +1900,10 @@ impl PluginService {
 
     fn skill_name_from_path(path: &str) -> String {
         let normalized = path.trim().replace('\\', "/");
-        let parts: Vec<_> = normalized.split('/').filter(|part| !part.is_empty()).collect();
+        let parts: Vec<_> = normalized
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
         if parts.len() >= 2 && parts[parts.len() - 1].eq_ignore_ascii_case("SKILL.md") {
             return parts[parts.len() - 2].to_string();
         }
@@ -3078,9 +3332,13 @@ fn cli_product_manifest(
     };
     let bob_managed = runtime_managed || bob_runtime.is_some();
     let managed_runtime_id = if runtime_managed {
-        command.trim_start_matches("runtime://").trim_end_matches("/python")
+        command
+            .trim_start_matches("runtime://")
+            .trim_end_matches("/python")
     } else {
-        bob_runtime.map(|(runtime_id, _)| runtime_id).unwrap_or_default()
+        bob_runtime
+            .map(|(runtime_id, _)| runtime_id)
+            .unwrap_or_default()
     };
     let managed_install_hint = if bob_managed {
         format!(
@@ -3686,6 +3944,15 @@ fn builtin_document_plugins() -> Vec<BuiltinPlugin> {
                 "icon": "chart",
                 "permissions": [{"type":"file.read"},{"type":"file.write"}],
                 "sharedCapabilities": ["visualization", "diagram", "artifact"],
+                "capabilities": ["artifact.create", "visualization.render"],
+                "deliveryContract": {
+                    "rules": [{
+                        "whenAny": ["visualisation", "visualization", "graphique", "chart", "dashboard", "tableau de bord", "scène 3d", "3d"],
+                        "requireAction": true,
+                        "requiresWorkspaceChange": true,
+                        "requiredFormats": ["html"]
+                    }]
+                },
                 "externalRuntimes": [],
                 "privateDependencies": [],
                 "specializedMode": {
@@ -4225,18 +4492,18 @@ fn builtin_document_plugins() -> Vec<BuiltinPlugin> {
         BuiltinPlugin {
             id: "builtin-chrome-control",
             name: "Contrôle Chrome",
-            version: "1.0.3",
-            description: "Pilote Google Chrome : ouvrir des onglets, naviguer et exécuter du JavaScript dans la page.",
+            version: "1.5.0",
+            description: "Pilote Google Chrome et capture les pages complètes, y compris les contenus protégés accessibles avec la session Chrome.",
             category: "executable",
             manifest: serde_json::json!({
                 "name": "Contrôle Chrome",
                 "slug": "bob-work-chrome-control",
-                "version": "1.0.3",
-                "description": "Pilote Google Chrome : ouvrir des onglets, naviguer et exécuter du JavaScript dans la page.",
+                "version": "1.5.0",
+                "description": "Pilote Google Chrome et capture les pages complètes, y compris les contenus protégés accessibles avec la session Chrome.",
                 "category": "executable",
                 "builtin": true,
                 "icon": "chrome",
-                "capabilities": ["browser.control", "chrome.tabs", "chrome.navigate", "chrome.js"],
+                "capabilities": ["browser.control", "chrome.tabs", "chrome.navigate", "chrome.js", "chrome.capture", "chrome.session-cookies"],
                 "permissions": [
                     {"type": "browser.control"},
                     {"type": "mcp.connect"},
@@ -4265,13 +4532,14 @@ fn builtin_document_plugins() -> Vec<BuiltinPlugin> {
                     "allowedTools": [
                         "chrome_open_url", "chrome_read_front_tab", "chrome_list_tabs",
                         "chrome_activate_tab", "chrome_navigate", "chrome_execute_js",
+                        "chrome_capture_page",
                         "web_fetch", "browser_snapshot", "use_mcp_tool"
                     ],
                     "preferredLibraries": [],
-                    "workflow": "1) Recherche/API/documentation : web_fetch en arrière-plan. 2) Seulement si l’utilisateur demande explicitement Chrome : vérifier l’Automatisation, puis chrome_open_url ou chrome_list_tabs. 3) chrome_navigate / chrome_execute_js selon besoin. 4) Renvoyer titre+URL confirmés. Ne simule jamais un onglet si l’outil échoue.",
+                    "workflow": "1) Recherche/API/documentation : web_fetch en arrière-plan. Pour une page protégée, activer use_chrome_session afin de réutiliser uniquement les cookies de l’hôte demandé. 2) Pour capturer une page Chrome complète, utiliser chrome_capture_page. 3) Seulement si l’utilisateur demande explicitement Chrome : vérifier l’Automatisation, puis chrome_open_url ou chrome_list_tabs. 4) Renvoyer titre+URL confirmés. Ne simule jamais un onglet si l’outil échoue.",
                     "sandbox": "macos-chrome-automation"
                 },
-                "instructions": "Mode Contrôle Chrome Bob Work. Le serveur MCP `bob-work-chrome-control` doit être actif. Pour les recherches, API et documentations, utilise `web_fetch` ou `browser_snapshot` : ils travaillent en arrière-plan et ne doivent ouvrir aucune fenêtre. Les outils `chrome_*` sont réservés à une demande explicite d’ouverture, navigation ou interaction dans Chrome. N’utilise jamais osascript/python3. Si Automatisation est refusée après une demande explicite, explique d’autoriser **l’app Bob Work en cours** (Bob Work ou Bob Work-test) → Google Chrome dans Réglages Système → Confidentialité et sécurité → Automatisation : une case pour Bob Work ne couvre pas Bob Work-test. Reste local ; pas d’upload cloud."
+                "instructions": "Mode Contrôle Chrome Bob Work. Le serveur MCP `bob-work-chrome-control` doit être actif. Pour les recherches, API et documentations, utilise `web_fetch` ou `browser_snapshot` : ils travaillent en arrière-plan et ne doivent ouvrir aucune fenêtre. Pour une page protégée accessible dans la session Chrome, utilise l’option `use_chrome_session`; les cookies restent limités à l’hôte demandé. Pour une capture complète du contenu et des images, utilise `chrome_capture_page`. Les autres outils `chrome_*` sont réservés à une demande explicite d’ouverture, navigation ou interaction dans Chrome. N’utilise jamais osascript/python3. Si Automatisation est refusée après une demande explicite, explique d’autoriser **l’app Bob Work en cours** (Bob Work ou Bob Work-test) → Google Chrome dans Réglages Système → Confidentialité et sécurité → Automatisation : une case pour Bob Work ne couvre pas Bob Work-test. Reste local ; pas d’upload cloud."
             }),
         },
     ]
@@ -4546,11 +4814,33 @@ mod builtin_tests {
         assert!(names.contains(&"Contrôle Chrome"));
         assert!(names.contains(&"CodeGraph"));
         assert!(!names.contains(&"CTO Investissements"));
+        let chrome = plugins
+            .iter()
+            .find(|plugin| plugin.id == "builtin-chrome-control")
+            .expect("Chrome Control built-in");
+        assert_eq!(chrome.version, "1.5.0");
+        assert_eq!(chrome.manifest["version"], "1.5.0");
+        assert!(chrome.manifest["specializedMode"]["allowedTools"]
+            .as_array()
+            .expect("Chrome Control tools")
+            .iter()
+            .any(|tool| tool == "chrome_capture_page"));
         let visualize = plugins
             .iter()
             .find(|plugin| plugin.id == "builtin-visualize")
             .expect("Visualize built-in");
         assert_eq!(visualize.version, "2.5.0");
+        assert!(visualize.manifest.get("deliveryContract").is_some());
+        for plugin_id in ["agentic-cloud-architect", "builtin-ibm-agentic-designer"] {
+            let plugin = plugins
+                .iter()
+                .find(|plugin| plugin.id == plugin_id)
+                .expect("artifact plugin built-in");
+            assert!(
+                plugin.manifest.get("deliveryContract").is_some(),
+                "{plugin_id} must declare its deterministic delivery contract"
+            );
+        }
         let visualize_instructions = visualize
             .manifest
             .get("instructions")
@@ -5804,7 +6094,6 @@ mod builtin_tests {
                 "name": "Bonjour Simple",
                 "slug": "bonjour-simple",
                 "bobWorkImportConsent": true,
-                "version": "1.0.0",
                 "description": "Dit bonjour depuis un script local.",
                 "category": "personal",
                 "permissions": ["command.execute"],
@@ -5828,6 +6117,8 @@ mod builtin_tests {
         assert_eq!(plugin.id, "agentic-bonjour-simple");
         assert_eq!(plugin.scope, "personal");
         assert_eq!(plugin.category, "executable");
+        assert_eq!(plugin.version, "1.0.0");
+        assert_eq!(plugin.manifest["version"].as_str(), Some("1.0.0"));
         assert_eq!(
             plugin.manifest["permissions"][0]["type"].as_str(),
             Some("command.execute")
@@ -6251,11 +6542,7 @@ mod builtin_tests {
             "---\nname: canva-design\ndescription: Canvas art\n---\n\nGenerate art.",
         )
         .expect("skill");
-        std::fs::write(
-            bundle.join("scripts/generate_design.py"),
-            "print('ok')\n",
-        )
-        .expect("script");
+        std::fs::write(bundle.join("scripts/generate_design.py"), "print('ok')\n").expect("script");
         std::fs::write(bundle.join(".bob-work-import-ok"), "").expect("consent");
         std::fs::write(
             bundle.join(".bob-work-plugin.json"),
@@ -6401,5 +6688,105 @@ mod builtin_tests {
             .is_none());
 
         std::fs::remove_dir_all(&root).expect("cleanup test bundle");
+    }
+
+    fn plugin_with_bundle(bundle: &std::path::Path, manifest_extra: serde_json::Value) -> Plugin {
+        let mut manifest = serde_json::json!({
+            "slug": "canvas-pack",
+            "bundlePath": bundle.to_string_lossy(),
+        });
+        if let (Some(object), Some(extra)) = (manifest.as_object_mut(), manifest_extra.as_object())
+        {
+            object.extend(extra.clone());
+        }
+        Plugin {
+            id: "agentic-canvas-pack".into(),
+            name: "Canvas Pack".into(),
+            version: "1.0.0".into(),
+            author: None,
+            description: None,
+            scope: "personal".into(),
+            category: "recipe".into(),
+            manifest,
+            install_state: "installed".into(),
+            validation_state: "valid".into(),
+            signature: None,
+            created_at: "2026-09-01".into(),
+            updated_at: "2026-09-01".into(),
+            last_executed_at: None,
+            available_version: None,
+        }
+    }
+
+    #[test]
+    fn skill_texts_reads_declared_and_discovered_nested_markdown() {
+        let root =
+            std::env::temp_dir().join(format!("bob-work-plugin-skill-text-{}", Uuid::new_v4()));
+        let bundle = root.join("canvas-pack");
+        std::fs::create_dir_all(bundle.join("skills/canvas-design")).expect("declared skill");
+        std::fs::create_dir_all(bundle.join("skills/color-palette")).expect("discovered skill");
+        std::fs::write(
+            bundle.join("skills/canvas-design/SKILL.md"),
+            "---\nname: canvas-design\ndescription: Create posters\n---\n\nUse contrast and grid.\n",
+        )
+        .expect("declared markdown");
+        std::fs::write(
+            bundle.join("skills/color-palette/SKILL.md"),
+            "---\nname: color-palette\ndescription: Pick colors\n---\n\nPrefer accessible contrast.\n",
+        )
+        .expect("discovered markdown");
+
+        let plugin = plugin_with_bundle(
+            &bundle,
+            serde_json::json!({
+                "skills": [{
+                    "name": "canvas-design",
+                    "displayName": "Canvas design",
+                    "path": "skills/canvas-design/SKILL.md"
+                }]
+            }),
+        );
+        let texts = PluginService::new().skill_texts(&plugin);
+        std::fs::remove_dir_all(&root).expect("cleanup");
+
+        assert_eq!(texts.len(), 2);
+        let declared = texts
+            .iter()
+            .find(|skill| skill.name == "canvas-design")
+            .expect("declared");
+        assert_eq!(declared.display_name, "Canvas design");
+        assert_eq!(declared.content, "Use contrast and grid.");
+        let discovered = texts
+            .iter()
+            .find(|skill| skill.name == "color-palette")
+            .expect("discovered");
+        assert_eq!(discovered.content, "Prefer accessible contrast.");
+    }
+
+    #[test]
+    fn skill_texts_ignores_paths_outside_the_bundle() {
+        let root =
+            std::env::temp_dir().join(format!("bob-work-plugin-skill-escape-{}", Uuid::new_v4()));
+        let bundle = root.join("canvas-pack");
+        let outside = root.join("secret");
+        std::fs::create_dir_all(&bundle).expect("bundle");
+        std::fs::create_dir_all(&outside).expect("outside");
+        std::fs::write(outside.join("SKILL.md"), "LEAKED SECRET").expect("outside markdown");
+
+        let plugin = plugin_with_bundle(
+            &bundle,
+            serde_json::json!({
+                "skills": [{
+                    "name": "secret",
+                    "path": "../secret/SKILL.md"
+                }]
+            }),
+        );
+        let texts = PluginService::new().skill_texts(&plugin);
+        std::fs::remove_dir_all(&root).expect("cleanup");
+
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].name, "secret");
+        assert!(texts[0].content.is_empty());
     }
 }

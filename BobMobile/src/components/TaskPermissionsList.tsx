@@ -3,9 +3,9 @@ import React, { useMemo } from 'react'
 import { Pressable, StyleSheet, Switch, Text, View } from 'react-native'
 import type { TranslationKey } from '../i18n'
 import {
+  groupsForMode,
   forbiddenTaskPermissionIds,
   getVisibleTaskPermissions,
-  groupsForMode,
   permissionStatusLabel,
   type TaskPermissionId,
 } from '../taskPermissions'
@@ -15,7 +15,7 @@ import {
   togglePermission,
   useTaskApprovalStore,
 } from '../taskPermissionStore'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 
 const ICONS: Record<TaskPermissionId, keyof typeof Ionicons.glyphMap> = {
   read: 'eye-outline',
@@ -35,13 +35,18 @@ export function TaskPermissionsList({
   mode,
   mcpEnabled,
   subagentsEnabled,
+  icaRuntime: _icaRuntime = false,
   t,
 }: {
   mode: string
   mcpEnabled: boolean
   subagentsEnabled: boolean
+  icaRuntime?: boolean
   t: Translate
 }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const approval = useTaskApprovalStore()
   const visible = useMemo(
     () => getVisibleTaskPermissions(
@@ -122,7 +127,7 @@ export function TaskPermissionsList({
   )
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   wrap: { marginTop: 8, paddingBottom: 8 },
   sectionTitle: {
     color: colors.textMuted,

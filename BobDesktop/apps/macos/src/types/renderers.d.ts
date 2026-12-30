@@ -1,4 +1,9 @@
-declare module "plotly.js-dist-min" {
+declare module "plotly.js-basic-dist-min" {
+  const plotly: unknown;
+  export default plotly;
+}
+
+declare module "plotly.js-gl3d-dist-min" {
   const plotly: unknown;
   export default plotly;
 }

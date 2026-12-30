@@ -9,7 +9,6 @@ use crate::services::artifact_generator::{ArtifactGeneratorService, CreateArtifa
 use crate::services::runtime_manager::RuntimeManager;
 use std::path::PathBuf;
 use tauri::{Manager, State};
-use which::which;
 
 #[tauri::command]
 pub async fn generate_artifact(

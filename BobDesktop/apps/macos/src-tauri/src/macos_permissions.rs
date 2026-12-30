@@ -34,8 +34,12 @@ unsafe extern "C" {
         id: u32,
         ask_user_if_needed: u8,
     ) -> i32;
-    fn AECreateDesc(desc_type: u32, data_ptr: *const c_void, data_size: isize, result: *mut AEDesc)
-        -> i32;
+    fn AECreateDesc(
+        desc_type: u32,
+        data_ptr: *const c_void,
+        data_size: isize,
+        result: *mut AEDesc,
+    ) -> i32;
     fn AEDisposeDesc(desc: *mut AEDesc) -> i32;
 }
 
@@ -90,7 +94,9 @@ pub fn request_chrome_automation_consent(ask_user: bool) -> Result<(), String> {
     };
     match status {
         NO_ERR => Ok(()),
-        ERR_AE_EVENT_NOT_PERMITTED => Err("not authorized to send Apple events to Google Chrome (-1743)".into()),
+        ERR_AE_EVENT_NOT_PERMITTED => {
+            Err("not authorized to send Apple events to Google Chrome (-1743)".into())
+        }
         ERR_AE_EVENT_WOULD_REQUIRE_USER_CONSENT => {
             Err("Automation would require user consent for Google Chrome (-1744)".into())
         }
@@ -269,7 +275,7 @@ pub fn run_applescript(source: &str) -> Result<String, String> {
 
     let mut error_info: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
     let descriptor: Option<Retained<AnyObject>> =
-        unsafe { objc2::msg_send_id![&script, executeAndReturnError: Some(&mut error_info)] };
+        unsafe { msg_send![&script, executeAndReturnError: Some(&mut error_info)] };
 
     if let Some(info) = error_info {
         let message = unsafe {
@@ -307,14 +313,6 @@ pub fn check_chrome_automation(ask_user: bool) -> Result<(), String> {
     run_applescript(CHROME_AUTOMATION_SCRIPT).map(|_| ())
 }
 
-pub fn request_chrome_automation() -> Result<(), String> {
-    check_chrome_automation(true)
-}
-
-pub fn probe_chrome_automation_in_process() -> (String, String) {
-    probe_chrome_automation_in_process_for_app(&crate::app_identity::app_display_name())
-}
-
 pub fn probe_chrome_automation_in_process_for_app(app_name: &str) -> (String, String) {
     if !std::path::Path::new("/Applications/Google Chrome.app").exists() {
         return (
@@ -323,6 +321,21 @@ pub fn probe_chrome_automation_in_process_for_app(app_name: &str) -> (String, St
         );
     }
     classify_chrome_automation(app_name, check_chrome_automation(false))
+}
+
+/// Read the current Automation permission without sending an Apple Event.
+///
+/// Settings uses this passive check so opening the page never runs
+/// NSAppleScript on the macOS main thread. Sending a real event is only needed
+/// for an explicit user action after permission has been granted.
+pub fn chrome_automation_permission_status_for_app(app_name: &str) -> (String, String) {
+    if !std::path::Path::new("/Applications/Google Chrome.app").exists() {
+        return (
+            "chrome_missing".into(),
+            "Installez Google Chrome pour utiliser le contrôle navigateur.".into(),
+        );
+    }
+    classify_chrome_automation(app_name, request_chrome_automation_consent(false))
 }
 
 pub fn classify_chrome_automation(app_name: &str, result: Result<(), String>) -> (String, String) {
@@ -360,7 +373,9 @@ Cliquez « Demander Automatisation » pour afficher l’invite macOS."
 }
 
 pub fn automation_denied_message(app_name: &str) -> String {
-    format!("Autorisez {app_name} → Google Chrome dans Automatisation, puis cliquez « Revérifier ».")
+    format!(
+        "Autorisez {app_name} → Google Chrome dans Automatisation, puis cliquez « Revérifier »."
+    )
 }
 
 #[cfg(test)]

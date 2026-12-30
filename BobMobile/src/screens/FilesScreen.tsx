@@ -8,7 +8,7 @@ import { SvgXml } from 'react-native-svg'
 import { WebView } from 'react-native-webview'
 import { ConnectionStatusBar } from '../components/ConnectionStatusBar'
 import { AppContext } from '../context/AppContext'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { RemoteArtifact } from '../types'
 import { isAllowedVisualizationRequest, safeVisualizationHtml, visualizationScrollScript } from '../visualizationHtml'
 
@@ -16,6 +16,9 @@ type Category = 'all' | 'pdf' | 'images' | 'word' | 'excel' | 'powerpoint' | 'te
 const DEV_AUTO_PREVIEW = __DEV__ ? process.env.EXPO_PUBLIC_BOB_MOBILE_DEV_PREVIEW : undefined
 
 export function FilesScreen() {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, liveEvents, t } = useContext(AppContext)
   const [artifacts, setArtifacts] = useState<RemoteArtifact[]>([])
   const [total, setTotal] = useState(0)
@@ -139,14 +142,17 @@ function uniqueLatestArtifacts(items: RemoteArtifact[]): RemoteArtifact[] {
 }
 
 function ArtifactCard({ artifact, onOpen }: { artifact: RemoteArtifact; onOpen: () => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { t } = useContext(AppContext)
   const status = artifact.validationStatus ?? 'pending'
   return <Pressable style={styles.card} onPress={onOpen}>
     <View style={styles.cardHeader}>
-      <View style={[styles.iconBadge, { backgroundColor: `${categoryColor(artifact.category)}22` }]}>
-        <Ionicons name={artifactIcon(artifact)} size={18} color={categoryColor(artifact.category)} />
+      <View style={[styles.iconBadge, { backgroundColor: `${categoryColor(colors, artifact.category)}22` }]}>
+        <Ionicons name={artifactIcon(artifact)} size={18} color={categoryColor(colors, artifact.category)} />
       </View>
-      <Text style={[styles.validation, { color: statusColor(status) }]} numberOfLines={1}>{statusLabel(status, t)}</Text>
+      <Text style={[styles.validation, { color: statusColor(colors, status) }]} numberOfLines={1}>{statusLabel(status, t)}</Text>
     </View>
     <Text style={styles.cardTitle} numberOfLines={2}>{artifact.title}</Text>
     <Text style={styles.cardMeta} numberOfLines={1}>{artifact.type.toUpperCase()}{artifact.size ? ` · ${formatBytes(artifact.size)}` : ''} · v{artifact.version ?? 1}</Text>
@@ -154,6 +160,9 @@ function ArtifactCard({ artifact, onOpen }: { artifact: RemoteArtifact; onOpen: 
 }
 
 export function ArtifactPreview({ artifact, onClose, onDelete }: { artifact: RemoteArtifact | null; onClose: () => void; onDelete: (artifact: RemoteArtifact) => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, t } = useContext(AppContext)
   const insets = useSafeAreaInsets()
   const [current, setCurrent] = useState<RemoteArtifact | null>(artifact)
@@ -192,7 +201,7 @@ export function ArtifactPreview({ artifact, onClose, onDelete }: { artifact: Rem
         <Text style={styles.previewMeta}>{current.fileName}{current.size ? ` · ${formatBytes(current.size)}` : ''}</Text>
         {current.project?.name ? <Text style={styles.previewOrigin}>{t('originProject')}: {current.project.name}</Text> : null}
         {current.conversation?.title ? <Text style={styles.previewOrigin}>{t('originConversation')}: {current.conversation.title}</Text> : null}
-        <View style={styles.statusRow}><View style={[styles.statusBadge, { borderColor: statusColor(current.validationStatus) }]}><Text style={{ color: statusColor(current.validationStatus), fontSize: 11, fontWeight: '800' }}>{statusLabel(current.validationStatus, t)}</Text></View><Text style={styles.version}>v{current.version ?? 1}</Text></View>
+        <View style={styles.statusRow}><View style={[styles.statusBadge, { borderColor: statusColor(colors, current.validationStatus) }]}><Text style={{ color: statusColor(colors, current.validationStatus), fontSize: 11, fontWeight: '800' }}>{statusLabel(current.validationStatus, t)}</Text></View><Text style={styles.version}>v{current.version ?? 1}</Text></View>
         {current.validationNotes ? <Text style={styles.validationNotes}>{current.validationNotes}</Text> : null}
         {(current.versions?.length ?? 0) > 1 ? <ScrollView horizontal style={styles.versionScroller} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.versions}>{current.versions?.map(version => <Pressable key={version.id} style={[styles.versionChip, current.id === version.id && styles.versionChipActive]} onPress={() => void selectVersion(version.id)}><Text style={[styles.versionChipText, current.id === version.id && styles.versionChipTextActive]}>v{version.version}</Text></Pressable>)}</ScrollView> : null}
         <Pressable style={commonStyles.primaryButton} onPress={() => void download()} disabled={busy}>{busy ? <ActivityIndicator color={colors.white} /> : <View style={styles.downloadContent}><Ionicons name="share-outline" size={19} color={colors.white} /><Text style={commonStyles.primaryButtonText}>{t('saveOrShare')}</Text></View>}</Pressable>
@@ -202,6 +211,9 @@ export function ArtifactPreview({ artifact, onClose, onDelete }: { artifact: Rem
 }
 
 function PreviewContent({ artifact }: { artifact: RemoteArtifact }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, t } = useContext(AppContext)
   const [text, setText] = useState<string | null>(null)
   const isSvg = artifact.mimeType === 'image/svg+xml'
@@ -219,7 +231,7 @@ function PreviewContent({ artifact }: { artifact: RemoteArtifact }) {
   if (artifact.mimeType.startsWith('image/')) return <Image source={{ uri: api.artifactContentUrl(artifact.id), headers: api.authorizationHeaders() }} style={styles.fullImage} resizeMode="contain" />
   if (artifact.mimeType === 'application/pdf' || ['word', 'excel', 'powerpoint'].includes(artifact.category ?? '')) return <WebView source={{ uri: api.artifactContentUrl(artifact.id), headers: api.authorizationHeaders() }} style={styles.webView} />
   if (isText) return <ScrollView style={styles.textPreview} contentContainerStyle={styles.textPreviewContent}><Text selectable style={styles.textPreviewValue}>{text ?? t('loading')}</Text></ScrollView>
-  return <View style={commonStyles.empty}><Ionicons name={artifactIcon(artifact)} size={64} color={categoryColor(artifact.category)} /><Text style={commonStyles.emptyTitle}>{artifact.type.toUpperCase()}</Text><Text style={commonStyles.emptyText}>{t('systemPreviewHint')}</Text></View>
+  return <View style={commonStyles.empty}><Ionicons name={artifactIcon(artifact)} size={64} color={categoryColor(colors, artifact.category)} /><Text style={commonStyles.emptyTitle}>{artifact.type.toUpperCase()}</Text><Text style={commonStyles.emptyText}>{t('systemPreviewHint')}</Text></View>
 }
 
 function artifactIcon(artifact: RemoteArtifact): React.ComponentProps<typeof Ionicons>['name'] {
@@ -230,12 +242,12 @@ function artifactIcon(artifact: RemoteArtifact): React.ComponentProps<typeof Ion
   if (artifact.category === 'pdf' || artifact.category === 'word' || artifact.category === 'text') return 'document-text-outline'
   return 'document-attach-outline'
 }
-function categoryColor(category?: string) { return category === 'excel' ? colors.success : category === 'powerpoint' ? colors.warning : category === 'pdf' ? colors.danger : colors.accent }
-function statusColor(status?: string) { return status === 'invalid' ? colors.danger : status === 'warning' || status === 'pending' ? colors.warning : colors.success }
+function categoryColor(colors: ThemeColors, category?: string) { return category === 'excel' ? colors.success : category === 'powerpoint' ? colors.warning : category === 'pdf' ? colors.danger : colors.accent }
+function statusColor(colors: ThemeColors, status?: string) { return status === 'invalid' ? colors.danger : status === 'warning' || status === 'pending' ? colors.warning : colors.success }
 function statusLabel(status: string | undefined, t: (key: any) => string) { return t(status === 'invalid' ? 'invalid' : status === 'warning' ? 'warning' : status === 'pending' ? 'pending' : 'valid') }
 function formatBytes(size: number) { if (size < 1024) return `${size} o`; if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} Ko`; return `${(size / (1024 * 1024)).toFixed(1)} Mo` }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   searchRow: { height: 44, marginHorizontal: 16, marginTop: 12, paddingHorizontal: 12, borderRadius: 13, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised, flexDirection: 'row', alignItems: 'center', gap: 9 }, searchInput: { flex: 1, color: colors.text, fontSize: 14 },
   count: { marginHorizontal: 18, marginTop: 8, color: colors.textMuted, fontSize: 11, fontWeight: '700' },
   filterScroller: { height: 44, flexGrow: 0, flexShrink: 0 }, filters: { height: 44, alignItems: 'center', paddingHorizontal: 16, gap: 7 }, filter: { height: 28, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }, filterActive: { backgroundColor: colors.accent, borderColor: colors.accent }, filterText: { color: colors.textMuted, fontSize: 11, fontWeight: '700' }, filterTextActive: { color: colors.white },

@@ -1,4 +1,11 @@
 fn main() {
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=../dist");
+    let built = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("build clock must follow the Unix epoch");
+    println!("cargo:rustc-env=BOB_WORK_BUILD_ID=D-{:x}", built.as_nanos());
+    println!("cargo:rustc-env=BOB_WORK_BUILD_TIMESTAMP_MS={}", built.as_millis());
     println!("cargo:rerun-if-changed=resources");
     println!(
         "cargo:rustc-env=BOB_EMBEDDED_RESOURCES_SHA256={}",
@@ -9,6 +16,7 @@ fn main() {
         compile_modern_speech_bridge();
         cc::Build::new()
             .file("native/system_audio_recorder.m")
+            .file("native/watcher_events.m")
             .file("native/local_audio_transcriber.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
@@ -21,6 +29,8 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=Speech");
         println!("cargo:rustc-link-lib=framework=NaturalLanguage");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rerun-if-changed=native/watcher_events.m");
         println!("cargo:rerun-if-changed=native/system_audio_recorder.m");
         println!("cargo:rerun-if-changed=native/local_audio_transcriber.m");
         println!("cargo:rerun-if-changed=native/local_audio_transcriber_modern.swift");
@@ -39,7 +49,12 @@ fn directory_fingerprint(root: &std::path::Path) -> String {
         let entries = std::fs::read_dir(directory)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", directory.display()));
         for entry in entries {
-            let path = entry.expect("failed to read resource entry").path();
+            let entry = entry.expect("failed to read resource entry");
+            // Runtime/test caches are not embedded source inputs.
+            if matches!(entry.file_name().to_str(), Some(".venv" | "__pycache__" | ".pytest_cache" | ".DS_Store")) {
+                continue;
+            }
+            let path = entry.path();
             if path.is_dir() {
                 collect_files(root, &path, files);
             } else if path.is_file() {

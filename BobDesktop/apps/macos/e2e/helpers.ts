@@ -55,7 +55,7 @@ const SIDEBAR_ALIASES: Record<string, string[]> = {
 function sidebarItem(label: string) {
   const aliases = SIDEBAR_ALIASES[label] ?? [label]
   const xpath = aliases
-    .map(text => `//div[contains(@class, "sidebar-item")][contains(normalize-space(.), "${text}")]`)
+    .map(text => `//button[contains(@class, "sidebar-item")][contains(normalize-space(.), "${text}")]`)
     .join(' | ')
   return $(xpath)
 }
@@ -68,7 +68,7 @@ async function clickElement(item: WebdriverIO.Element) {
 export async function clickSidebar(label: string) {
   await dismissUiChrome()
   const item = label === 'Nouveau chat'
-    ? $('div.sidebar-nav div.sidebar-item')
+    ? $('div.sidebar-nav button.sidebar-item')
     : label === 'Réglages'
       ? $('[role="button"][aria-label="Réglages"], [role="button"][aria-label="Settings"], [role="button"][aria-label="Ajustes"]')
       : sidebarItem(label)
@@ -206,9 +206,21 @@ async function ensureBobSessionKey() {
   await clickSidebar('Nouveau chat')
 }
 
-const HOME_COMPOSER = 'textarea[placeholder="Sur quoi travailler ?"], textarea[placeholder="What should we work on?"], textarea[placeholder="¿En qué trabajamos?"]'
+const HOME_COMPOSER = '.composer-rich-editor[placeholder="Sur quoi travailler ?"], .composer-rich-editor[placeholder="What should we work on?"], .composer-rich-editor[placeholder="¿En qué trabajamos?"]'
+
+/** The desktop pointer indicator is a separate webview, never the app under test. */
+export async function focusMainWindow() {
+  await browser.waitUntil(async () => {
+    for (const handle of await browser.getWindowHandles()) {
+      await browser.switchToWindow(handle)
+      if (await browser.execute(() => !!document.getElementById('root'))) return true
+    }
+    return false
+  }, { timeout: 30_000, interval: 250, timeoutMsg: 'La fenêtre principale Bob Work n’est pas disponible.' })
+}
 
 export async function ensureHomeReady() {
+  await focusMainWindow()
   await dismissUiChrome()
   const settings = await invokeTauri<Record<string, unknown>>('get_settings')
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
@@ -282,6 +294,20 @@ export async function invokeTauri<T>(command: string, args: Record<string, unkno
   return result.value
 }
 
+/** Read the actual editor DOM, including atomic capability mentions. */
+export async function composerValue(editor: WebdriverIO.Element): Promise<string> {
+  return browser.execute((element) => {
+    const serialize = (node: Node): string => {
+      if (node.nodeType === Node.TEXT_NODE) return node.textContent || ''
+      if (!(node instanceof HTMLElement)) return Array.from(node.childNodes).map(serialize).join('')
+      if (node.dataset.rawToken) return node.dataset.rawToken
+      if (node.tagName === 'BR') return '\n'
+      return Array.from(node.childNodes).map(serialize).join('')
+    }
+    return serialize(element as unknown as Node).replace(/\u200b/g, '').replace(/\u00a0/g, ' ')
+  }, await editor)
+}
+
 export async function openHomeChatComposer() {
   await clickSidebar('Nouveau chat')
   const composer = $(HOME_COMPOSER)
@@ -304,7 +330,7 @@ export async function pickBuiltinPlugin(pluginLabel: string, pluginToken: string
   const choice = menu.$(`//button[contains(@class, "attach-plugin-row")][.//strong[normalize-space()="${pluginLabel}"]]`)
   await choice.waitForDisplayed({ timeout: 8_000 })
   await choice.click()
-  const value = await composer.getValue()
+  const value = await composerValue(composer)
   if (typeof pluginToken === 'string') expect(value).toContain(pluginToken)
   else expect(value).toMatch(pluginToken)
   return composer
@@ -382,7 +408,7 @@ export async function expectAnyBadge(
 
 export async function ensureCloudArchitectPlugin() {
   await clickSidebar('Plugins')
-  const row = $('//div[contains(@class, "skill-list-row")][contains(., "Cloud Architect Agent")]')
+  const row = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Cloud Architect Agent")]')
   if (await row.isExisting()) {
     await clickSidebar('Nouveau chat')
     return
@@ -399,7 +425,7 @@ export async function ensureCloudArchitectPlugin() {
     /* fall through to chat creation */
   }
   await clickSidebar('Nouveau chat')
-  const creator = $('textarea[placeholder="Sur quoi travailler ?"]')
+  const creator = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
   await creator.waitForDisplayed({ timeout: 12_000 })
   await creator.setValue('CREATE_CLOUD_ARCHITECT_PLUGIN_E2E Crée un plugin agentique Cloud Architect avec un outil Python utilisable en CLI, local et sans dépendance réseau.')
   await $('button[aria-label="Envoyer le prompt"]').click()
@@ -415,7 +441,8 @@ export async function openSettingsTab(label: string) {
   await settings.waitForClickable({ timeout: 8_000 })
   await settings.click()
   await $('//h2[normalize-space()="Réglages" or normalize-space()="Settings" or normalize-space()="Ajustes"]').waitForDisplayed({ timeout: 8_000 })
-  await $(`button=${label}`).click()
+  const currentLabel = label === 'Permissions' ? 'Accès & permissions' : label
+  await $(`button=${currentLabel}`).click()
 }
 
 /** Returns true when the toggle actually changed (a save will follow). */
@@ -621,14 +648,23 @@ export async function seedE2eApproval(options: {
   riskLevel?: string
   commandOrChange?: string
 } = {}) {
-  const args: Record<string, unknown> = {}
+  // Approval cards belong to a conversation. The old fixture created orphan
+  // tasks, which are deliberately never shown over unrelated pages.
+  const conversation = await invokeTauri<{ id: string }>('create_conversation', { input: { title: 'Validation des permissions' } })
+  const args: Record<string, unknown> = { conversationId: conversation.id }
   if (options.humanDescription) args.humanDescription = options.humanDescription
   if (options.riskLevel) args.riskLevel = options.riskLevel
   if (options.commandOrChange) args.commandOrChange = options.commandOrChange
-  return invokeTauri<{ id: string; humanDescription: string; riskLevel: string }>(
+  const approval = await invokeTauri<{ id: string; taskId: string; humanDescription: string; riskLevel: string }>(
     'e2e_seed_approval',
     args,
   )
+  await clickSidebar('Tâches')
+  const task = $(`//*[@role="button" and contains(concat(" ", normalize-space(@class), " "), " task-card ")][contains(., "${approval.humanDescription}")]`)
+  await task.waitForDisplayed({ timeout: 10_000 })
+  await task.click()
+  await $('button=Ouvrir la conversation').click()
+  return approval
 }
 
 export async function failNextApprovalResolve() {

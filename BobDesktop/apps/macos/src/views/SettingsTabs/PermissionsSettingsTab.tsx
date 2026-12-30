@@ -435,11 +435,23 @@ export default function PermissionsSettingsTab(props: any) {
                     </span>
                   </label>
                 </div>
+                {s.sandboxMode && <label className="settings-field">
+                  <span>{t('settings.bobSandboxEngine')}</span>
+                  <select
+                    aria-label={t('settings.bobSandboxEngine')}
+                    value={s.bobSandboxEngine ?? 'macos'}
+                    onChange={event => change('bobSandboxEngine', event.target.value as 'macos' | 'native')}
+                  >
+                    <option value="macos">{t('settings.bobSandboxMacos')}</option>
+                    <option value="native">{t('settings.bobSandboxNative')}</option>
+                  </select>
+                  <small>{t('settings.bobSandboxEngineDesc')}</small>
+                </label>}
                 {s.sandboxMode
                   ? (
                     <div className="settings-note sandbox-limits">
                       <strong>{t('settings.sandboxLimitsTitle')}</strong>
-                      <pre className="sandbox-limits-body">{t('settings.sandboxLimitsBody')}</pre>
+                      <pre className="sandbox-limits-body">{t(s.bobSandboxEngine === 'native' ? 'settings.bobNativeSandboxLimitsBody' : 'settings.sandboxLimitsBody')}</pre>
                       <p>{t('settings.sandboxBlocksElevated')}</p>
                     </div>
                   )

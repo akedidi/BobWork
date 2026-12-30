@@ -113,6 +113,7 @@ pub struct ResponsivePresentation {
     pub mobile: Value,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SceneSpec {

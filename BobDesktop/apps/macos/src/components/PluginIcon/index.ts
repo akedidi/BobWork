@@ -4,6 +4,7 @@ export {
   iconForFileName,
   inferPluginIcon,
   isRemotePluginIcon,
+  pluginIconPresentation,
   resolveIconFromText,
   resolveIntegrationIcon,
   resolvePluginIcon,

@@ -42,6 +42,7 @@ export function ApprovalOverlay({ approval }: ApprovalOverlayProps) {
 
   const group = approvalGroupFromActionType(approval.actionType)
   const composerStyle = isComposerPermissionAction(approval.actionType)
+  const acpAction = approval.actionType.startsWith('acp.')
   // Same as Bob IDE: Deny / Allow once / Allow <group> for every composer
   // permission — including MCP (persist for this task via Accès permissions).
   const showGroupApprove = Boolean(composerStyle && group)
@@ -170,7 +171,7 @@ export function ApprovalOverlay({ approval }: ApprovalOverlayProps) {
               >
                 {t('approval.allowGroup', { group: groupLabel })}
               </button>
-            ) : composerStyle ? null : (
+            ) : composerStyle || acpAction ? null : (
               <button
                 type="button"
                 className="approval-btn approval-btn-quiet"
@@ -180,7 +181,7 @@ export function ApprovalOverlay({ approval }: ApprovalOverlayProps) {
                 {t('approval.allowTask')}
               </button>
             )}
-            {!composerStyle && riskKey !== 'critical' && (
+            {!composerStyle && !acpAction && riskKey !== 'critical' && (
               <button
                 type="button"
                 className="approval-btn approval-btn-quiet approval-btn-always"

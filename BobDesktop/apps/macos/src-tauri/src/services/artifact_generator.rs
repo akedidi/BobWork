@@ -56,16 +56,14 @@ impl ArtifactGeneratorService {
         let now = Utc::now().to_rfc3339();
 
         let (file_path, validation_status, validation_notes) = match input.artifact_type.as_str() {
-            "pptx" => {
-                self.generate_pptx(
-                    &id,
-                    &input.title,
-                    &input.content,
-                    artifacts_dir,
-                    python,
-                    python_env,
-                )?
-            }
+            "pptx" => self.generate_pptx(
+                &id,
+                &input.title,
+                &input.content,
+                artifacts_dir,
+                python,
+                python_env,
+            )?,
             "docx" => self.generate_docx(&id, &input.title, &input.content, artifacts_dir)?,
             "xlsx" => self.generate_xlsx(&id, &input.title, &input.content, artifacts_dir)?,
             "pdf" => self.generate_pdf(&id, &input.title, &input.content, artifacts_dir, python)?,
@@ -200,7 +198,8 @@ print("OK:" + output_path)
             output_path = path.to_string_lossy(),
         );
 
-        let mut command = std::process::Command::new(python.unwrap_or_else(|| Path::new("python3")));
+        let mut command =
+            std::process::Command::new(python.unwrap_or_else(|| Path::new("python3")));
         for (key, value) in python_env {
             command.env(key, value);
         }
@@ -224,9 +223,8 @@ print("OK:" + output_path)
                     "from pptx import Presentation; p=Presentation(); p.save(r'{}')",
                     path.to_string_lossy()
                 );
-                let mut fallback = std::process::Command::new(
-                    python.unwrap_or_else(|| Path::new("python3")),
-                );
+                let mut fallback =
+                    std::process::Command::new(python.unwrap_or_else(|| Path::new("python3")));
                 for (key, value) in python_env {
                     fallback.env(key, value);
                 }

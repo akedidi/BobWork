@@ -293,7 +293,7 @@ pub(crate) fn read_vault_or_env_api_key() -> Option<Zeroizing<String>> {
 }
 
 pub fn ibm_sso_session_available() -> bool {
-    read_bob_shell_access_token().is_some()
+    crate::services::bob_auth::cached_authenticated() || read_bob_shell_access_token().is_some()
 }
 
 /// True when an IBM Bob inference API key is in the vault or environment.
@@ -315,10 +315,9 @@ pub fn resolve_run_authentication_method() -> &'static str {
     {
         return "api_key_session";
     }
-    if std::env::var("BOB_API_KEY")
-        .or_else(|_| std::env::var("BOBSHELL_API_KEY"))
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+    if ["BOB_API_KEY", "BOBSHELL_API_KEY"]
+        .iter()
+        .any(|name| std::env::var(name).is_ok_and(|value| !value.trim().is_empty()))
     {
         return "api_key_environment";
     }
@@ -335,6 +334,14 @@ pub(crate) fn read_bob_shell_access_token() -> Option<(String, String)> {
 }
 
 fn read_bob_shell_access_token_from(path: &Path) -> Option<(String, String)> {
+    // IBM leaves the old plaintext file behind after migrating it. It is no
+    // longer authoritative, and must never resurrect a logged-out session.
+    if path
+        .with_file_name(format!("{}.migrated", path.file_name()?.to_str()?))
+        .exists()
+    {
+        return None;
+    }
     if !path.is_file() {
         return None;
     }
@@ -349,6 +356,13 @@ fn read_bob_shell_access_token_from(path: &Path) -> Option<(String, String)> {
             continue;
         }
         let token_json: Value = serde_json::from_str(token_string).unwrap_or(Value::Null);
+        if !token_json
+            .get("expiresAt")
+            .and_then(Value::as_f64)
+            .is_some_and(|expires| expires > Utc::now().timestamp() as f64 + 60.0)
+        {
+            continue;
+        }
         if let Some(access) = token_json
             .get("accessToken")
             .or_else(|| token_json.get("token"))
@@ -388,14 +402,24 @@ pub fn gateway_auth_headers(auth: &GatewayAuthKind) -> AppResult<HeaderMap> {
     auth_headers(&GatewayAuth::from(auth))
 }
 
-/// Best-effort team id from the latest usage snapshot (for general API keys).
+/// Legacy-only team context. Never reuse a migrated or expired SSO identity.
 pub fn preferred_team_id() -> Option<String> {
     let path = bob_settings_dir()?.join("auth-secrets.json");
+    if path.with_file_name("auth-secrets.json.migrated").exists() {
+        return None;
+    }
     let content = std::fs::read_to_string(path).ok()?;
     let map: HashMap<String, Value> = serde_json::from_str(&content).ok()?;
     for (_key, value) in map {
         let token_string = value.as_str().unwrap_or_default();
         let token_json: Value = serde_json::from_str(token_string).unwrap_or(Value::Null);
+        if !token_json
+            .get("expiresAt")
+            .and_then(Value::as_f64)
+            .is_some_and(|expires| expires > Utc::now().timestamp() as f64 + 60.0)
+        {
+            continue;
+        }
         if let Some(team) = token_json
             .get("teamId")
             .or_else(|| token_json.get("team_id"))
@@ -407,7 +431,6 @@ pub fn preferred_team_id() -> Option<String> {
     }
     None
 }
-
 fn http_client() -> AppResult<Client> {
     Client::builder()
         .timeout(Duration::from_secs(12))
@@ -664,13 +687,21 @@ mod tests {
         let path = dir.join("auth-secrets.json");
         std::fs::write(
             &path,
-            r#"{"bob.auth.tokens-https://api.us-east.bob.ibm.com":"{\"accessToken\":\"sso-token-value\"}"}"#,
+            r#"{"bob.auth.tokens-https://api.us-east.bob.ibm.com":"{\"accessToken\":\"sso-token-value\",\"expiresAt\":9999999999}"}"#,
         )
         .unwrap();
         let parsed = read_bob_shell_access_token_from(&path).expect("sso token");
         assert_eq!(parsed.0, "https://api.us-east.bob.ibm.com");
         assert_eq!(parsed.1, "sso-token-value");
         let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn expired_or_migrated_legacy_sso_never_resurrects_a_session(){
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("auth-secrets.json");
+        let value=|expires|serde_json::json!({"bob.auth.tokens-https://api.us-east.bob.ibm.com":serde_json::json!({"accessToken":"test-only","expiresAt":expires}).to_string()}).to_string();
+        std::fs::write(&path,value(1_u64)).unwrap();assert!(read_bob_shell_access_token_from(&path).is_none());
+        std::fs::write(&path,value(9999999999_u64)).unwrap();assert!(read_bob_shell_access_token_from(&path).is_some());
+        std::fs::write(root.path().join("auth-secrets.json.migrated"),"").unwrap();assert!(read_bob_shell_access_token_from(&path).is_none());
     }
 
     #[test]

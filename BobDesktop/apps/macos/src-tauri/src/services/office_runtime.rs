@@ -75,7 +75,12 @@ pub fn capability_for_slug(slug: &str) -> Option<&'static str> {
 }
 
 pub fn capability_for_extension(extension: &str) -> Option<&'static str> {
-    match extension.trim_start_matches('.').trim().to_ascii_lowercase().as_str() {
+    match extension
+        .trim_start_matches('.')
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "doc" | "docx" => Some("docx"),
         "ppt" | "pptx" => Some("pptx"),
         "xls" | "xlsx" | "xlsm" | "csv" | "tsv" => Some("xlsx"),
@@ -86,10 +91,7 @@ pub fn capability_for_extension(extension: &str) -> Option<&'static str> {
 pub fn capabilities_for_paths(paths: &[String]) -> Vec<&'static str> {
     let mut capabilities = Vec::new();
     for path in paths {
-        let Some(extension) = Path::new(path)
-            .extension()
-            .and_then(|value| value.to_str())
-        else {
+        let Some(extension) = Path::new(path).extension().and_then(|value| value.to_str()) else {
             continue;
         };
         let Some(capability) = capability_for_extension(extension) else {
@@ -242,10 +244,7 @@ pub fn user_requests_alternative_office_tool(message: &str) -> bool {
     .any(|term| normalized.contains(term))
 }
 
-pub fn default_runtime_policy_block(
-    capabilities: &[&str],
-    alternative_requested: bool,
-) -> String {
+pub fn default_runtime_policy_block(capabilities: &[&str], alternative_requested: bool) -> String {
     if capabilities.is_empty() {
         return String::new();
     }
@@ -360,7 +359,11 @@ pub fn materialize(runtime_root: &Path, id: &str, host_python: &Path) -> AppResu
     Ok(target)
 }
 
-fn install_package(host_python: &Path, spec: &OfficeRuntimeSpec, package_root: &Path) -> AppResult<()> {
+fn install_package(
+    host_python: &Path,
+    spec: &OfficeRuntimeSpec,
+    package_root: &Path,
+) -> AppResult<()> {
     std::fs::create_dir_all(package_root)?;
     let output = Command::new(host_python)
         .args([
@@ -385,7 +388,11 @@ fn install_package(host_python: &Path, spec: &OfficeRuntimeSpec, package_root: &
     Ok(())
 }
 
-fn validate_package(host_python: &Path, spec: &OfficeRuntimeSpec, package_root: &Path) -> AppResult<()> {
+fn validate_package(
+    host_python: &Path,
+    spec: &OfficeRuntimeSpec,
+    package_root: &Path,
+) -> AppResult<()> {
     let script = format!(
         "import sys; sys.path.insert(0, {path}); import {module}",
         path = serde_json::to_string(&package_root.to_string_lossy())?,
@@ -412,10 +419,7 @@ mod tests {
 
     #[test]
     fn maps_office_plugin_slugs_to_capabilities() {
-        assert_eq!(
-            capability_for_slug("bob-work-microsoft-word"),
-            Some("docx")
-        );
+        assert_eq!(capability_for_slug("bob-work-microsoft-word"), Some("docx"));
         assert_eq!(
             capability_for_slug("bob-work-microsoft-powerpoint"),
             Some("pptx")
@@ -467,7 +471,7 @@ mod tests {
         assert!(block.contains("shared.pptx"));
         assert!(block.contains("python-docx"));
         assert!(block.contains("python-pptx"));
-        assert!(block.contains(".py helper"));
+        assert!(block.replace('`', "").contains(".py helper"));
     }
 
     #[test]

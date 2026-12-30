@@ -11,7 +11,7 @@ const CODEGRAPH_PROJECT = 'CodeGraph E2E récent'
 
 async function sendPrompt(prompt: string) {
   await clickSidebar('Nouveau chat')
-  const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+  const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
   await composer.waitForDisplayed({ timeout: 10_000 })
   await composer.setValue(prompt)
   await $('button[aria-label="Envoyer le prompt"]').click()
@@ -87,7 +87,7 @@ describe('Bob Work — Canvas, CodeGraph et SSH récents', () => {
     await $(`button[aria-label="Nouvelle conversation dans ${CODEGRAPH_PROJECT}"]`).click()
 
     const prompt = "Fais une analyse d'impact de totalOrder et trouve tous ses callers"
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.setValue(prompt)
     await $('button[aria-label="Envoyer le prompt"]').click()
     await expect($(`div.msg-user=${prompt}`)).toBeDisplayed({ wait: 8_000 })

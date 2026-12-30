@@ -9,29 +9,84 @@ import {
   PLUGIN_CONVERSATION_PROMPT,
   buildPluginGenerationPrompt,
   canAdvancePluginBuilder,
-  pluginBuilderPreview,
   pluginBuilderStepIndex,
   toggleList,
   type PluginBuilderDraft,
   type PluginBuilderStep,
   type PluginTrigger,
+  type PluginToolId,
+  type PluginPermissionId,
 } from '../lib/pluginBuilder'
+import { useT } from '../i18n'
 
-const STEP_LABEL: Record<PluginBuilderStep, string> = {
-  objectif: 'Objectif',
-  declencheur: 'Déclencheur',
-  outils: 'Outils',
-  permissions: 'Autorisations',
-  apercu: 'Aperçu',
+const STEP_KEY: Record<PluginBuilderStep, string> = {
+  objectif: 'pluginBuilder.stepObjectif',
+  declencheur: 'pluginBuilder.stepDeclencheur',
+  outils: 'pluginBuilder.stepOutils',
+  permissions: 'pluginBuilder.stepPermissions',
+  apercu: 'pluginBuilder.stepApercu',
+}
+
+const TOOL_LABEL_KEY: Record<PluginToolId, string> = {
+  mcp: 'pluginBuilder.toolMcp',
+  cli: 'pluginBuilder.toolCli',
+  shell: 'pluginBuilder.toolShell',
+  'bundled-bin': 'pluginBuilder.toolBundledBin',
+  api: 'pluginBuilder.toolApi',
+  oauth: 'pluginBuilder.toolOauth',
+  web: 'pluginBuilder.toolWeb',
+  'computer-use': 'pluginBuilder.toolComputerUse',
+  chrome: 'pluginBuilder.toolChrome',
+}
+
+const TOOL_HINT_KEY: Record<PluginToolId, string> = {
+  mcp: 'pluginBuilder.toolHintMcp',
+  cli: 'pluginBuilder.toolHintCli',
+  shell: 'pluginBuilder.toolHintShell',
+  'bundled-bin': 'pluginBuilder.toolHintBundledBin',
+  api: 'pluginBuilder.toolHintApi',
+  oauth: 'pluginBuilder.toolHintOauth',
+  web: 'pluginBuilder.toolHintWeb',
+  'computer-use': 'pluginBuilder.toolHintComputerUse',
+  chrome: 'pluginBuilder.toolHintChrome',
+}
+
+const PERM_LABEL_KEY: Record<PluginPermissionId, string> = {
+  'file.read': 'pluginBuilder.permFileRead',
+  'file.write': 'pluginBuilder.permFileWrite',
+  'network.request': 'pluginBuilder.permNetwork',
+  'command.execute': 'pluginBuilder.permCommand',
+  'mcp.connect': 'pluginBuilder.permMcp',
+  'browser.control': 'pluginBuilder.permBrowser',
 }
 
 export default function PluginBuilderView() {
+  const t = useT()
   const navigate = useNavigate()
   const setBuilderSession = useAppStore(s => s.setBuilderSession)
   const [step, setStep] = useState<PluginBuilderStep>('objectif')
   const [draft, setDraft] = useState<PluginBuilderDraft>(EMPTY_PLUGIN_DRAFT)
   const index = pluginBuilderStepIndex(step)
-  const preview = useMemo(() => pluginBuilderPreview(draft), [draft])
+  const preview = useMemo(() => {
+    const trigger = draft.trigger === 'manual'
+      ? t('pluginBuilder.previewTriggerManual')
+      : draft.trigger === 'event'
+        ? t('pluginBuilder.previewTriggerEvent')
+        : t('pluginBuilder.previewTriggerSchedule', {
+            schedule: draft.schedule.trim() || t('pluginBuilder.previewScheduleFallback'),
+          })
+    return {
+      name: draft.name.trim() || t('pluginBuilder.previewUntitled'),
+      description: draft.description.trim() || '—',
+      trigger,
+      tools: draft.tools.map(id => t(TOOL_LABEL_KEY[id])),
+      permissions: draft.permissions.map(id => t(PERM_LABEL_KEY[id])),
+      io: [
+        draft.inputs.trim() && t('pluginBuilder.previewInputs', { value: draft.inputs.trim() }),
+        draft.outputs.trim() && t('pluginBuilder.previewOutputs', { value: draft.outputs.trim() }),
+      ].filter(Boolean).join('\n') || t('pluginBuilder.previewIoEmpty'),
+    }
+  }, [draft, t])
   const canNext = canAdvancePluginBuilder(step, draft)
 
   const goNext = () => {
@@ -57,17 +112,23 @@ export default function PluginBuilderView() {
     })
   }
 
+  const triggers: Array<[PluginTrigger, string]> = [
+    ['manual', t('pluginBuilder.triggerManual')],
+    ['schedule', t('pluginBuilder.triggerSchedule')],
+    ['event', t('pluginBuilder.triggerEvent')],
+  ]
+
   return (
     <div className="plugin-builder">
       <div className="topbar titlebar-drag" data-tauri-drag-region>
-        <span className="topbar-title">Nouveau plugin</span>
+        <span className="topbar-title">{t('pluginBuilder.title')}</span>
       </div>
       <div className="plugin-builder-body">
-        <ol className="plugin-builder-steps" aria-label="Étapes de création">
+        <ol className="plugin-builder-steps" aria-label={t('pluginBuilder.stepsAria')}>
           {PLUGIN_BUILDER_STEPS.map((item, itemIndex) => (
             <li key={item} className={itemIndex === index ? 'active' : itemIndex < index ? 'done' : ''}>
               <button type="button" disabled={itemIndex > index} onClick={() => setStep(item)}>
-                {itemIndex + 1}. {STEP_LABEL[item]}
+                {itemIndex + 1}. {t(STEP_KEY[item])}
               </button>
             </li>
           ))}
@@ -75,10 +136,10 @@ export default function PluginBuilderView() {
 
         {step === 'objectif' && (
           <section className="plugin-builder-panel">
-            <h1>Que doit faire ce plugin ?</h1>
-            <p>Décrivez le bénéfice pour l’utilisateur — pas la stack technique.</p>
+            <h1>{t('pluginBuilder.goalTitle')}</h1>
+            <p>{t('pluginBuilder.goalDesc')}</p>
             <p className="settings-note">
-              Vous pouvez aussi{' '}
+              {t('pluginBuilder.goalChatLead')}
               <button
                 type="button"
                 className="link-btn"
@@ -88,33 +149,33 @@ export default function PluginBuilderView() {
                   navigate('/chat', { state: { mode: 'plugin_builder', initialPrompt: brief } })
                 }}
               >
-                créer directement dans le chat
+                {t('pluginBuilder.goalChatLink')}
               </button>
-              , sans ces étapes. Dans le chat, Bob choisit et embarque lui-même les CLI open source.
+              {t('pluginBuilder.goalChatTrail')}
             </p>
             <label>
-              Nom
+              {t('pluginBuilder.name')}
               <input
                 value={draft.name}
                 onChange={event => setDraft(current => ({ ...current, name: event.target.value }))}
-                placeholder="Ex. : Brief mission AXA"
+                placeholder={t('pluginBuilder.namePlaceholder')}
               />
             </label>
             <label>
-              Bénéfice (description)
+              {t('pluginBuilder.benefit')}
               <textarea
                 rows={3}
                 value={draft.description}
                 onChange={event => setDraft(current => ({ ...current, description: event.target.value }))}
-                placeholder="Ex. : Prépare un brief client et liste les risques à vérifier."
+                placeholder={t('pluginBuilder.benefitPlaceholder')}
               />
             </label>
             <label>
-              Pour qui (optionnel)
+              {t('pluginBuilder.audience')}
               <input
                 value={draft.audience}
                 onChange={event => setDraft(current => ({ ...current, audience: event.target.value }))}
-                placeholder="Ex. : consultants, CTO, équipe Pursuit"
+                placeholder={t('pluginBuilder.audiencePlaceholder')}
               />
             </label>
           </section>
@@ -122,12 +183,8 @@ export default function PluginBuilderView() {
 
         {step === 'declencheur' && (
           <section className="plugin-builder-panel">
-            <h1>Quand s’exécute-t-il ?</h1>
-            {([
-              ['manual', 'Manuel — je l’appelle dans le chat'],
-              ['schedule', 'Planifié — cron ou récurrence'],
-              ['event', 'Événement — fichier, mail, webhook'],
-            ] as Array<[PluginTrigger, string]>).map(([value, label]) => (
+            <h1>{t('pluginBuilder.triggerTitle')}</h1>
+            {triggers.map(([value, label]) => (
               <label key={value} className="plugin-builder-choice">
                 <input
                   type="radio"
@@ -140,28 +197,28 @@ export default function PluginBuilderView() {
             ))}
             {draft.trigger === 'schedule' && (
               <label>
-                Récurrence
+                {t('pluginBuilder.schedule')}
                 <input
                   value={draft.schedule}
                   onChange={event => setDraft(current => ({ ...current, schedule: event.target.value }))}
-                  placeholder="Ex. : chaque lundi 9h"
+                  placeholder={t('pluginBuilder.schedulePlaceholder')}
                 />
               </label>
             )}
             <label>
-              Entrées
+              {t('pluginBuilder.inputs')}
               <input
                 value={draft.inputs}
                 onChange={event => setDraft(current => ({ ...current, inputs: event.target.value }))}
-                placeholder="Fichiers, URL, conversation…"
+                placeholder={t('pluginBuilder.inputsPlaceholder')}
               />
             </label>
             <label>
-              Sorties
+              {t('pluginBuilder.outputs')}
               <input
                 value={draft.outputs}
                 onChange={event => setDraft(current => ({ ...current, outputs: event.target.value }))}
-                placeholder="PPTX, markdown, mail…"
+                placeholder={t('pluginBuilder.outputsPlaceholder')}
               />
             </label>
           </section>
@@ -169,8 +226,8 @@ export default function PluginBuilderView() {
 
         {step === 'outils' && (
           <section className="plugin-builder-panel">
-            <h1>Quels outils embarquer ?</h1>
-            <p>MCP, CLI, shell, binaires locaux, APIs — Bob peut les combiner. Pour un CLI open source, préférez le chat : Bob le télécharge et l’embarque lui-même, sans ces cases.</p>
+            <h1>{t('pluginBuilder.toolsTitle')}</h1>
+            <p>{t('pluginBuilder.toolsDesc')}</p>
             {PLUGIN_TOOL_OPTIONS.map(option => (
               <label key={option.id} className="plugin-builder-choice">
                 <input
@@ -187,8 +244,8 @@ export default function PluginBuilderView() {
                   })}
                 />
                 <span>
-                  <strong>{option.label}</strong>
-                  <small>{option.hint}</small>
+                  <strong>{t(TOOL_LABEL_KEY[option.id])}</strong>
+                  <small>{t(TOOL_HINT_KEY[option.id])}</small>
                 </span>
               </label>
             ))}
@@ -197,8 +254,8 @@ export default function PluginBuilderView() {
 
         {step === 'permissions' && (
           <section className="plugin-builder-panel">
-            <h1>Quelles autorisations ?</h1>
-            <p>Bob Work les affichera avant installation. Restez honnête.</p>
+            <h1>{t('pluginBuilder.permsTitle')}</h1>
+            <p>{t('pluginBuilder.permsDesc')}</p>
             {PLUGIN_PERMISSION_OPTIONS.map(option => (
               <label key={option.id} className="plugin-builder-choice">
                 <input
@@ -209,40 +266,40 @@ export default function PluginBuilderView() {
                     permissions: toggleList(current.permissions, option.id),
                   }))}
                 />
-                {option.label}
+                {t(PERM_LABEL_KEY[option.id])}
               </label>
             ))}
           </section>
         )}
 
         {step === 'apercu' && (
-          <section className="plugin-builder-panel" aria-label="Aperçu du plugin">
-            <h1>Aperçu</h1>
+          <section className="plugin-builder-panel" aria-label={t('pluginBuilder.previewAria')}>
+            <h1>{t('pluginBuilder.previewTitle')}</h1>
             <dl className="plugin-builder-preview">
-              <div><dt>Nom</dt><dd>{preview.name}</dd></div>
-              <div><dt>Bénéfice</dt><dd>{preview.description}</dd></div>
-              <div><dt>Déclencheur</dt><dd>{preview.trigger}</dd></div>
-              <div><dt>Outils</dt><dd>{preview.tools.join(' · ')}</dd></div>
-              <div><dt>Autorisations</dt><dd>{preview.permissions.join(' · ')}</dd></div>
-              <div><dt>Flux</dt><dd style={{ whiteSpace: 'pre-wrap' }}>{preview.io}</dd></div>
+              <div><dt>{t('pluginBuilder.previewName')}</dt><dd>{preview.name}</dd></div>
+              <div><dt>{t('pluginBuilder.previewBenefit')}</dt><dd>{preview.description}</dd></div>
+              <div><dt>{t('pluginBuilder.previewTrigger')}</dt><dd>{preview.trigger}</dd></div>
+              <div><dt>{t('pluginBuilder.previewTools')}</dt><dd>{preview.tools.join(' · ')}</dd></div>
+              <div><dt>{t('pluginBuilder.previewPermissions')}</dt><dd>{preview.permissions.join(' · ')}</dd></div>
+              <div><dt>{t('pluginBuilder.previewFlow')}</dt><dd style={{ whiteSpace: 'pre-wrap' }}>{preview.io}</dd></div>
             </dl>
             <p className="settings-note">
-              Bob génère le bundle à partir de ce plan (plus d’entretien). Ensuite, ouvrez Plugins pour l’activer.
+              {t('pluginBuilder.previewNote')}
             </p>
           </section>
         )}
 
         <div className="plugin-builder-actions">
           <button type="button" className="secondary-btn" onClick={goBack}>
-            {index === 0 ? 'Annuler' : 'Retour'}
+            {index === 0 ? t('common.cancel') : t('pluginBuilder.back')}
           </button>
           {step !== 'apercu' ? (
             <button type="button" className="btn-primary" disabled={!canNext} onClick={goNext}>
-              Continuer
+              {t('pluginBuilder.continue')}
             </button>
           ) : (
             <button type="button" className="btn-primary" onClick={generate}>
-              Générer le plugin
+              {t('pluginBuilder.generate')}
             </button>
           )}
         </div>

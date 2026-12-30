@@ -74,7 +74,7 @@ describe('prompt autocomplete', () => {
       text,
       detectAutocompleteQuery(text, 'avant @cl'.length)!,
       '@plugin:cloud ',
-    )).toBe('avant @plugin:cloud  après')
+    )).toBe('avant @plugin:cloud après')
   })
 
   it('cycles the highlighted index', () => {

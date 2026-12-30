@@ -25,6 +25,7 @@ interface SessionDonePayload {
 }
 
 interface NotificationOpenPayload {
+  route?: string | null
   conversationId?: string | null
   taskId?: string | null
 }
@@ -91,6 +92,10 @@ export default function MainLayout() {
     }
     if (payload.taskId) {
       navigate('/tasks', { state: { taskId: payload.taskId } })
+      return
+    }
+    if (payload.route === '/moves') {
+      navigate('/')
     }
   }
 
@@ -185,16 +190,25 @@ export default function MainLayout() {
     listen<SessionDonePayload>('bob-session-done', (event) => {
       const done = event.payload
       if (done.cancelled || !done.conversationId) return
+      // Pastille: every finished agent reply (Bob or Agno) while the user is
+      // elsewhere. Viewing the conversation clears via ChatView / navigation.
       if (locationRef.current === `/chat/${done.conversationId}`) return
-      if (done.success === false) {
-        markConversationUnread(done.conversationId)
-        return
-      }
       markCompletedTaskUnread(
         done.taskId || done.sessionId || `conversation:${done.conversationId}`,
         done.conversationId,
       )
     }).then(fn => { unlistenDone = fn })
+
+    // Bot proactive deliveries use conversation-messages-changed (not bob-session-done).
+    // Mark the Bot chat unread when the user is not already on /moves — keep
+    // suggestions in Bot chat only (no Home / Priority telemetry dump).
+    let unlistenMoves: (() => void) | null = null
+    listen<string>('conversation-messages-changed', (event) => {
+      const conversationId = event.payload
+      if (!conversationId?.startsWith('moves-chat-')) return
+      if (locationRef.current === '/moves' || locationRef.current === `/chat/${conversationId}`) return
+      markConversationUnread(conversationId)
+    }).then(fn => { unlistenMoves = fn })
 
     takePendingNotificationOpen()
       .then(pending => { if (pending) openFromNotification(pending) })
@@ -204,6 +218,7 @@ export default function MainLayout() {
       unlistenApproval?.()
       unlistenOpen?.()
       unlistenDone?.()
+      unlistenMoves?.()
     }
   }, [markConversationUnread, markCompletedTaskUnread, markConversationRead, navigate])
 

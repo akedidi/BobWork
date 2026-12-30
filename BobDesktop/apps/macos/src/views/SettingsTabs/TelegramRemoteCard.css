@@ -1,0 +1,6 @@
+.telegram-token-row { display:flex; gap:8px; margin:14px 0 8px; }
+.telegram-token-row input { flex:1; min-width:0; padding:10px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg-secondary); color:var(--text-primary); }
+.telegram-status { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding-top:12px; }
+.telegram-pairing { display:flex; flex-wrap:wrap; align-items:center; gap:10px; width:100%; }
+.telegram-pairing p { width:100%; margin:0; }
+.telegram-pairing code { user-select:all; overflow-wrap:anywhere; }

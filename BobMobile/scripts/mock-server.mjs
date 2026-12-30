@@ -1,13 +1,13 @@
 import http from 'node:http'
 
-const token = 'bob-mobile-simulator'
+const token = process.env.BOB_MOCK_TOKEN || 'bob-mobile-simulator'
 const now = new Date().toISOString()
 let project = {
   id: 'project-demo', name: 'Lancement Bob Mobile', description: 'Projet de validation du compagnon mobile.', objective: 'Contrôler Bob Work depuis iOS.', color: '#5B8CFF', localPath: '/Users/demo/BobMobile', customInstructions: 'Respecter les conventions Bob Work.', language: 'fr', memoryEnabled: true, defaultMode: 'agent', updatedAt: now,
   allowedPlugins: ['review', 'skill:documentation'], allowedIntegrations: ['github'], conversationCount: 18, activeTaskCount: 1,
 }
 const conversations = [
-  { conversation: { id: 'conversation-active', projectId: project.id, title: 'Finaliser le MVP mobile', type: 'chat', bobMode: 'agent', date: now, summary: 'Bob vérifie le parcours iOS et les états de tâche.', pinned: true, archived: false }, taskState: 'running', scheduled: false },
+  { conversation: { id: 'conversation-active', projectId: project.id, title: process.env.BOB_MOCK_TITLE || 'Finaliser le MVP mobile', type: 'chat', bobMode: 'agent', date: now, summary: 'Bob vérifie le parcours iOS et les états de tâche.', pinned: true, archived: false }, taskState: 'running', scheduled: false },
   { conversation: { id: 'conversation-plan', projectId: project.id, title: 'Plan de publication', type: 'chat', bobMode: 'plan', date: now, summary: 'Préparation des étapes de distribution.', pinned: false, archived: false }, taskState: 'completed', scheduled: true },
   ...Array.from({ length: 16 }, (_, index) => ({
     conversation: {
@@ -39,17 +39,24 @@ let catalog = {
   ],
   skills: [
     { slug: 'documentation', name: 'Documentation', description: 'Rédige la documentation du projet.', scope: 'global-bob', enabled: true, builtin: true, favorite: false, updatedAt: now, icon: 'document' },
+    { slug: 'planning', name: 'Planning', description: 'Structure un plan de mission ICA.', scope: 'global-ica', enabled: true, builtin: true, favorite: false, updatedAt: now, icon: 'plugin', runtime: 'ica' },
+    { slug: 'pptx-ibm', name: 'PowerPoint IBM', description: 'Créer des présentations ICA.', scope: 'global-ica', enabled: true, builtin: true, favorite: false, updatedAt: now, icon: 'powerpoint', runtime: 'ica' },
     { slug: 'customer-brief', name: 'Customer brief', description: 'Skill personnel de préparation client.', scope: 'global-bob', enabled: false, builtin: false, favorite: true, updatedAt: now, icon: '' },
   ],
   integrations: [
     { id: 'github', name: 'GitHub', connected: true, favorite: true, authMethod: 'oauth', accountLabel: 'demo@bob.work', expiresAt: null, oauthClientConfigured: true, deviceFlowAvailable: true, scopeSatisfied: true, permissions: ['repo', 'read:user'], requiresMacConfiguration: false },
     { id: 'slack', name: 'Slack', connected: false, favorite: false, authMethod: null, accountLabel: null, expiresAt: null, oauthClientConfigured: true, deviceFlowAvailable: false, scopeSatisfied: true, permissions: ['channels:read', 'search:read'], requiresMacConfiguration: true },
   ],
+  capabilities: [
+    { id: 'mobile-reviewer', kind: 'agent', name: 'Mobile Reviewer', description: 'Vérifie le parcours mobile.', packId: 'bob-mobile-demo' },
+    { id: 'delivery-team', kind: 'team', name: 'Delivery Team', description: 'Coordonne la livraison.', packId: 'bob-mobile-demo' },
+    { id: 'release-check', kind: 'workflow', name: 'Release Check', description: 'Contrôle la release.', packId: 'bob-mobile-demo' },
+  ],
 }
 let artifacts = [
-  { id: 'artifact-architecture-v2', type: 'svg', title: 'Architecture Cloud', fileName: 'architecture-v2.svg', mimeType: 'image/svg+xml', size: 714, inlinePreview: true, category: 'images', version: 2, validationStatus: 'valid', validationNotes: null, createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-architecture-v2', version: 2, validationStatus: 'valid', createdAt: now }, { id: 'artifact-architecture-v1', version: 1, validationStatus: 'warning', createdAt: now }] },
-  { id: 'artifact-architecture-v1', type: 'svg', title: 'Architecture Cloud', fileName: 'architecture-v1.svg', mimeType: 'image/svg+xml', size: 680, inlinePreview: true, category: 'images', version: 1, validationStatus: 'warning', validationNotes: 'La légende doit être vérifiée.', createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-architecture-v2', version: 2, validationStatus: 'valid', createdAt: now }, { id: 'artifact-architecture-v1', version: 1, validationStatus: 'warning', createdAt: now }] },
-  { id: 'artifact-document', type: 'pdf', title: 'Dossier d’architecture', fileName: 'dossier-architecture.pdf', mimeType: 'application/pdf', size: 245760, inlinePreview: false, category: 'pdf', version: 1, validationStatus: 'valid', validationNotes: null, createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-document', version: 1, validationStatus: 'valid', createdAt: now }] },
+  { id: 'artifact-architecture-v2', type: 'svg', title: 'Architecture Cloud', fileName: 'architecture-v2.svg', mimeType: 'image/svg+xml', size: 714, inlinePreview: true, category: 'images', version: 2, validationStatus: 'valid', validationNotes: null, createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: process.env.BOB_MOCK_TITLE || 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-architecture-v2', version: 2, validationStatus: 'valid', createdAt: now }, { id: 'artifact-architecture-v1', version: 1, validationStatus: 'warning', createdAt: now }] },
+  { id: 'artifact-architecture-v1', type: 'svg', title: 'Architecture Cloud', fileName: 'architecture-v1.svg', mimeType: 'image/svg+xml', size: 680, inlinePreview: true, category: 'images', version: 1, validationStatus: 'warning', validationNotes: 'La légende doit être vérifiée.', createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: process.env.BOB_MOCK_TITLE || 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-architecture-v2', version: 2, validationStatus: 'valid', createdAt: now }, { id: 'artifact-architecture-v1', version: 1, validationStatus: 'warning', createdAt: now }] },
+  { id: 'artifact-document', type: 'pdf', title: 'Dossier d’architecture', fileName: 'dossier-architecture.pdf', mimeType: 'application/pdf', size: 245760, inlinePreview: false, category: 'pdf', version: 1, validationStatus: 'valid', validationNotes: null, createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-active', title: process.env.BOB_MOCK_TITLE || 'Finaliser le MVP mobile' }, versions: [{ id: 'artifact-document', version: 1, validationStatus: 'valid', createdAt: now }] },
   { id: 'artifact-roadmap', type: 'docx', title: 'Roadmap de livraison', fileName: 'roadmap.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 18432, inlinePreview: false, category: 'word', version: 3, validationStatus: 'pending', validationNotes: null, createdAt: now, project: { id: project.id, name: project.name }, conversation: { id: 'conversation-plan', title: 'Plan de publication' }, versions: [{ id: 'artifact-roadmap', version: 3, validationStatus: 'pending', createdAt: now }] },
   { id: 'artifact-budget', type: 'xlsx', title: 'Budget prévisionnel', fileName: 'budget.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 32184, inlinePreview: false, category: 'excel', version: 1, validationStatus: 'invalid', validationNotes: 'Une formule comporte une référence circulaire.', createdAt: now, project: { id: project.id, name: project.name }, conversation: null, versions: [{ id: 'artifact-budget', version: 1, validationStatus: 'invalid', createdAt: now }] },
 ]
@@ -108,6 +115,32 @@ function makeDemoPdf() {
 }
 const demoPdf = makeDemoPdf()
 let sandboxMode = false
+let ica = {
+  ready: true,
+  agentProvider: 'bob',
+  endpointKind: 'ica',
+  defaultModel: 'gpt-4o',
+  reasoningEffort: 'medium',
+  models: ['gpt-4o', 'claude-sonnet-4-5'],
+  runtimes: [
+    { kind: 'ica', defaultModel: 'gpt-4o', reasoningEffort: 'medium', models: ['gpt-4o', 'claude-sonnet-4-5'] },
+    { kind: 'ollama', defaultModel: 'qwen3:8b', reasoningEffort: 'medium', models: ['qwen3:8b', 'llama3.2:3b'] },
+    { kind: 'custom', defaultModel: 'gemini-3.1-pro-high', reasoningEffort: 'high', models: ['gemini-3.1-pro-high'] },
+  ],
+  modelWindows: { 'gpt-4o': 128000, 'claude-sonnet-4-5': 200000 },
+  usage: {
+    available: true,
+    promptTokens: 1200,
+    completionTokens: 80,
+    totalTokens: 1280,
+    requests: 1,
+    capturedAt: new Date().toISOString(),
+    unit: 'tokens',
+    byModel: {
+      'gpt-4o': { promptTokens: 1200, completionTokens: 80, totalTokens: 1280, requests: 1 },
+    },
+  },
+}
 
 function json(response, status, body) {
   response.writeHead(status, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*', 'Content-Type': 'application/json' })
@@ -126,16 +159,36 @@ function requestBody(request) {
   })
 }
 
+let testOffline = false, testSyncDelay = 0
 http.createServer(async (request, response) => {
   if (request.method === 'OPTIONS') return json(response, 200, {})
   if (request.headers.authorization !== `Bearer ${token}`) return json(response, 401, { error: 'Invalid test token' })
   const url = new URL(request.url ?? '/', 'http://localhost')
+  if (process.env.BOB_MOCK_CONTROLS === '1' && url.pathname === '/_test/control') { const body = await requestBody(request); testOffline = body.offline === true; testSyncDelay = Number(body.delayMs) || 0; return json(response, 200, { ok: true }) }
+  if (testOffline) return json(response, 503, { error: 'Test desktop offline' })
+  if (testSyncDelay && url.pathname === '/api/v1/sync') await new Promise(resolve => setTimeout(resolve, testSyncDelay))
   if (url.pathname === '/api/v1/health') return json(response, 200, { status: 'ok', apiVersion: '1', bobAvailable: true })
-  if (url.pathname === '/api/v1/bootstrap') return json(response, 200, { apiVersion: '1', bobAvailable: true, settings: { theme: 'dark', language: 'fr', defaultMode: 'agent', permissionPolicy: 'ask_for_important', sandboxMode, mcpEnabled: true, subagentsEnabled: true, webEnabled: true } })
+  if (url.pathname === '/api/v1/bootstrap') return json(response, 200, { apiVersion: '1', bobAvailable: true, settings: { theme: 'dark', language: 'fr', defaultMode: 'agent', permissionPolicy: 'ask_for_important', sandboxMode, mcpEnabled: true, subagentsEnabled: true, webEnabled: true }, ica })
   if (url.pathname === '/api/v1/settings/execution-mode' && request.method === 'PATCH') {
     const input = await requestBody(request)
     sandboxMode = Boolean(input.sandboxMode)
     return json(response, 200, { sandboxMode, executionMode: sandboxMode ? 'sandbox' : 'direct_disk' })
+  }
+  if (url.pathname === '/api/v1/settings/agent-runtime' && request.method === 'PATCH') {
+    const input = await requestBody(request)
+    if (input.agentProvider === 'ica' || input.agentProvider === 'bob') ica.agentProvider = input.agentProvider
+    if (input.icaEndpointKind === 'ica' || input.icaEndpointKind === 'ollama' || input.icaEndpointKind === 'custom') {
+      const runtime = ica.runtimes.find(item => item.kind === input.icaEndpointKind)
+      if (runtime) {
+        ica.endpointKind = runtime.kind
+        ica.defaultModel = runtime.defaultModel
+        ica.reasoningEffort = runtime.reasoningEffort
+        ica.models = runtime.models
+      }
+    }
+    if (typeof input.icaDefaultModel === 'string' && input.icaDefaultModel.trim()) { ica.defaultModel = input.icaDefaultModel; const runtime = ica.runtimes.find(item => item.kind === ica.endpointKind); if (runtime) runtime.defaultModel = input.icaDefaultModel }
+    if (input.icaReasoningEffort === 'low' || input.icaReasoningEffort === 'medium' || input.icaReasoningEffort === 'high') ica.reasoningEffort = input.icaReasoningEffort
+    return json(response, 200, { ica })
   }
   if (url.pathname === '/api/v1/events') {
     response.writeHead(200, { 'Access-Control-Allow-Origin': '*', 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
@@ -168,7 +221,7 @@ http.createServer(async (request, response) => {
   }
   if (url.pathname === '/api/v1/search') {
     const query = (url.searchParams.get('q') ?? '').toLowerCase()
-    return json(response, 200, { conversations: conversations.filter(item => !item.conversation.archived && `${item.conversation.title} ${item.conversation.summary}`.toLowerCase().includes(query)).map(item => ({ ...item, matchSnippet: `Résultat dans les messages : ${query}` })) })
+    return json(response, 200, { conversations: conversations.filter(item => !item.conversation.archived && (`${item.conversation.title} ${item.conversation.summary}`.toLowerCase().includes(query) || messages.some(message => message.conversationId === item.conversation.id && message.content.toLowerCase().includes(query)))).map(item => ({ ...item, matchSnippet: `Résultat dans les messages : ${query}` })) })
   }
   if (url.pathname === '/api/v1/conversations') {
     if (request.method === 'POST') return json(response, 200, { conversation: conversations[0].conversation })
@@ -260,7 +313,7 @@ http.createServer(async (request, response) => {
     const start = cursor ? Math.max(0, messages.findIndex(message => message.id === cursor) + 1) : 0
     const page = messages.slice(start, start + 8)
     const hasMore = start + 8 < messages.length
-    return json(response, 200, { messages: page, nextCursor: hasMore ? page.at(-1)?.id : null, hasMore, taskState: 'running' })
+    return json(response, 200, { messages: page, nextCursor: hasMore ? page.at(-1)?.id : null, hasMore, taskState: conversations.find(item => item.conversation.id === url.pathname.split('/')[4])?.taskState ?? 'completed' })
   }
   return json(response, 404, { error: 'Not found' })
-}).listen(8099, '0.0.0.0', () => console.log('Bob Mobile mock API: http://0.0.0.0:8099'))
+}).listen(Number(process.env.BOB_MOCK_PORT || 8099), '127.0.0.1', () => console.log('Bob Mobile mock API ready'))

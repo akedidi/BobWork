@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   formatFileSize,
   getActiveComposerMentions,
+  getComposerContentParts,
+  getComposerVisibleText,
+  insertComposerMentionAtSelection,
+  replaceComposerVisibleText,
   normalizeComposerCapabilityMentions,
   getActivePluginMention,
   getActivePluginMentions,
@@ -112,6 +116,41 @@ describe('composerAttachments', () => {
     expect(removeComposerMention(text, 'db', 'sales')).toBe(
       '@plugin:bob-work-ibm-pursuit @skill:bob-work-github @integration:github @api:tmdb @plugin:bob-work-cto-invest @mcp:custom-tools go',
     )
+  })
+
+  it('keeps capability directives in raw state while exposing only readable prompt copy', () => {
+    const raw = '@plugin:bob-work-cto-invest @skill:bob-work-github Analyse ce dossier'
+    expect(getComposerVisibleText(raw)).toBe('Analyse ce dossier')
+    expect(replaceComposerVisibleText(raw, 'Compare aussi les risques')).toBe(
+      '@plugin:bob-work-cto-invest @skill:bob-work-github Compare aussi les risques',
+    )
+  })
+
+  it('keeps capability tokens at their authored positions between text fragments', () => {
+    expect(getComposerContentParts(
+      'avant @plugin:cloud @skill:research après',
+      { pluginIds: ['cloud'], skillSlugs: ['research'] },
+    )).toEqual([
+      { type: 'text', value: 'avant ', start: 0, end: 6 },
+      { type: 'mention', mention: { kind: 'plugin', id: 'cloud' }, token: '@plugin:cloud', start: 6, end: 19 },
+      { type: 'text', value: ' ', start: 19, end: 20 },
+      { type: 'mention', mention: { kind: 'skill', id: 'research' }, token: '@skill:research', start: 20, end: 35 },
+      { type: 'text', value: ' après', start: 35, end: 41 },
+    ])
+  })
+
+  it('inserts a capability at the current selection instead of moving it to the start', () => {
+    expect(insertComposerMentionAtSelection('texte avant texte après', '@agent:ecc/architect', 12)).toEqual({
+      text: 'texte avant @agent:ecc/architect texte après',
+      caret: 33,
+    })
+  })
+
+  it('keeps plain text typed after a capability separate from its token', () => {
+    expect(insertComposerMentionAtSelection('', '@skill:research', 0)).toEqual({
+      text: '@skill:research ',
+      caret: 16,
+    })
   })
 
   it('canonicalise et déduplique les anciens noms du plugin Cloud Architect', () => {

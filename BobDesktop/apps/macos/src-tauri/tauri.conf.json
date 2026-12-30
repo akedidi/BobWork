@@ -7,7 +7,7 @@
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "pnpm build",
+    "beforeBuildCommand": "pnpm build:tauri-frontend",
     "frontendDist": "../dist"
   },
   "app": {
@@ -106,7 +106,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU4QzgxMEEzNDU0QjhFRjIKUldUeWprdEZveERJV0ZmbkUwUnEwNjI4Y0JpRFJsdmU5MWNJTXNubVVGREp5NnlrMFY2amZxUzUK",
       "endpoints": [
-        "https://github.com/akedidi/BobWork/releases/latest/download/latest.json"
+        "https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json"
       ]
     },
     "shell": {

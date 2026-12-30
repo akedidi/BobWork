@@ -47,10 +47,7 @@ impl ComputerUseMcpService {
             ))
         })?;
         std::fs::write(bundle_dir.join("GUIDE.md"), COMPUTER_USE_GUIDE).map_err(|error| {
-            AppError::Io(format!(
-                "Failed to write Computer Use guide: {}",
-                error
-            ))
+            AppError::Io(format!("Failed to write Computer Use guide: {}", error))
         })?;
         #[cfg(unix)]
         {
@@ -127,20 +124,30 @@ impl ComputerUseMcpService {
         Ok(())
     }
 
+    #[cfg(not(all(target_os = "macos", not(feature = "e2e"))))]
     pub fn status(&self) -> MacosComputerUseStatus {
         self.status_with_runtime(Self::probe_in_process_accessibility())
     }
 
     pub fn status_with_runtime(&self, runtime: String) -> MacosComputerUseStatus {
-        let mcp_configured = self.is_configured();
-        let mcp_enabled = self.is_enabled();
-        let (accessibility, accessibility_message) = Self::probe_accessibility_with_runtime(runtime);
+        let (accessibility, accessibility_message) =
+            Self::probe_accessibility_with_runtime(runtime);
         MacosComputerUseStatus {
-            mcp_configured,
-            mcp_enabled,
+            mcp_configured: self.is_configured(),
+            mcp_enabled: self.is_enabled(),
             accessibility,
             accessibility_message,
         }
+    }
+
+    /// Read Accessibility through AXIsProcessTrusted without executing
+    /// AppleScript or contacting System Events.
+    #[cfg(all(target_os = "macos", not(feature = "e2e")))]
+    pub fn passive_status(&self) -> MacosComputerUseStatus {
+        // Keep the deeper System Events check explicitly unknown. The status
+        // remains based on AXIsProcessTrusted and the message retains the hint
+        // shown when desktop actions still need System Events permission.
+        self.status_with_runtime("unknown".into())
     }
 
     pub fn probe_accessibility() -> (String, String) {

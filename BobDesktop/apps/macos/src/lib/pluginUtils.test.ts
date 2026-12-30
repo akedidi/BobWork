@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Plugin } from '@bob-work/shared-types'
-import { pluginKindLabel, pluginMentionId, pluginSkillsOf, pluginWorkflowsOf, skillNameFromPath } from './pluginUtils'
+import { pluginAgentsOf, pluginKindLabel, pluginMentionId, pluginSkillsOf, pluginWorkflowsOf, skillNameFromPath } from './pluginUtils'
 
 const personal = {
   id: 'agentic-bonjour-simple',
@@ -41,6 +41,25 @@ describe('personal plugin identity', () => {
   it('labels prompt-created personal plugins as personal', () => {
     expect(pluginKindLabel(personal).toLocaleLowerCase()).toContain('person')
   })
+
+  it('labels ICA builtin packs as ICA', () => {
+    const ica = {
+      ...personal,
+      id: 'builtin-ica-pptx-ibm',
+      name: 'PowerPoint IBM',
+      scope: 'personal',
+      manifest: {
+        ...personal.manifest,
+        productFamily: 'ICA',
+        vendor: 'IBM Consulting Advantage',
+        slug: 'pptx-ibm',
+      } as Plugin['manifest'] & { productFamily?: string; vendor?: string; slug?: string; builtin?: boolean },
+    } satisfies Plugin
+    // Runtime ICA detection also keys off id prefix / productFamily (see isIcaPlugin).
+    ;(ica.manifest as { builtin?: boolean }).builtin = true
+    expect(pluginKindLabel(ica)).toBe('ICA')
+    expect(pluginMentionId(ica)).toBe('builtin-ica-pptx-ibm')
+  })
 })
 
 describe('pluginSkillsOf', () => {
@@ -75,6 +94,41 @@ describe('pluginSkillsOf', () => {
       description: 'Break down a question',
       path: 'skills/mece/SKILL.md',
     })
+  })
+})
+
+describe('pluginAgentsOf', () => {
+  it('normalizes declared agents and teams for the plugin detail', () => {
+    expect(pluginAgentsOf({
+      agents: [{
+        id: 'architect',
+        displayName: 'Principal Architect',
+        description: 'Designs the system.',
+        path: 'agents/architect.md',
+        tools: 'read, search',
+        model: 'reasoning',
+      }],
+      teams: ['teams/review-council.yaml'],
+    })).toEqual([
+      {
+        id: 'architect',
+        name: 'Principal Architect',
+        description: 'Designs the system.',
+        path: 'agents/architect.md',
+        tools: ['read', 'search'],
+        model: 'reasoning',
+        kind: 'agent',
+      },
+      {
+        id: 'review-council',
+        name: 'Review council',
+        description: '',
+        path: 'teams/review-council.yaml',
+        tools: [],
+        model: undefined,
+        kind: 'team',
+      },
+    ])
   })
 })
 

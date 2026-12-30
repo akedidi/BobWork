@@ -727,9 +727,7 @@ fn server_env_with_lookup(
                     {
                         // Bob Shell uses `${env:NAME}`; Bob Work probes historically
                         // used `${NAME}`. Accept both so placeholders resolve.
-                        let lookup_name = variable
-                            .strip_prefix("env:")
-                            .unwrap_or(variable);
+                        let lookup_name = variable.strip_prefix("env:").unwrap_or(variable);
                         return lookup(lookup_name).map(|resolved| (key.clone(), resolved));
                     }
                     Some((key.clone(), text.to_string()))

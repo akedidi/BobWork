@@ -1,7 +1,7 @@
 import { browser, expect, $, $$ } from '@wdio/globals'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { approveConfirmations, clickSidebar, ensureHomeReady, expectAnyBadge, invokeTauri, labelled, openManualSkillForm, openSidebarSearch, registerMcpServer, seedInstructionPlugin, selectText, selectValue, toggleSetting } from '../helpers'
+import { composerValue, waitForVisible, focusMainWindow, approveConfirmations, clickSidebar, ensureHomeReady, expectAnyBadge, invokeTauri, labelled, openManualSkillForm, openSidebarSearch, registerMcpServer, seedInstructionPlugin, selectText, selectValue, toggleSetting } from '../helpers'
 
 const PROJECT = 'Projet E2E Finance'
 const FIRST_VISIBLE_PROMPT = 'PREMIER_PROMPT_VISIBLE_E2E vérifie affichage immédiat'
@@ -34,6 +34,7 @@ function taskCardWithObjective(objective: string) {
 
 describe('Bob Work — onboarding coffre', () => {
   it('démarre avec le vrai backend local et propose d’enregistrer la clé Bob dans le coffre', async () => {
+    await focusMainWindow()
     await $('body').waitForDisplayed({ timeout: 15_000 })
     await expect(browser).toHaveTitle('Bob Work')
     await expect($('button=Continuer avec IBM')).not.toExist()
@@ -97,32 +98,32 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     expect(attachmentBounds.right).toBeLessThanOrEqual(attachmentBounds.width)
     expect(attachmentBounds.bottom).toBeLessThanOrEqual(attachmentBounds.height)
 
-    await $('button[aria-label="Mode Bob : Agent"]').click()
+    await $('button[aria-label="Modes IBM Bob : Agent"]').click()
     await expect(attachmentMenu).not.toExist()
-    const modeMenu = $('[role="menu"][aria-label="Modes Bob"]')
+    const modeMenu = $('[role="menu"][aria-label="Modes IBM Bob"]')
     await expect(modeMenu).toBeDisplayed()
     await expect(modeMenu.$('strong=Agent')).toBeDisplayed()
     await expect(modeMenu.$('strong=Plan')).toBeDisplayed()
     await expect(modeMenu.$('strong=Ask')).toBeDisplayed()
     await modeMenu.$('strong=Plan').click()
-    await expect($('button[aria-label="Mode Bob : Plan"]')).toBeDisplayed()
+    await expect($('button[aria-label="Modes IBM Bob : Plan"]')).toBeDisplayed()
 
-    await $('button[aria-label="Mode Bob : Plan"]').click()
-    await $('[role="menu"][aria-label="Modes Bob"]').$('strong=Agent').click()
-    await expect($('button[aria-label="Mode Bob : Agent"]')).toBeDisplayed()
+    await $('button[aria-label="Modes IBM Bob : Plan"]').click()
+    await $('[role="menu"][aria-label="Modes IBM Bob"]').$('strong=Agent').click()
+    await expect($('button[aria-label="Modes IBM Bob : Agent"]')).toBeDisplayed()
   })
 
   it('affiche le premier prompt immédiatement dans les conversations et les tâches actives', async () => {
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.setValue(FIRST_VISIBLE_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
-    await expect($('div.conversation-title=Nouvelle conversation')).toBeDisplayed()
+    await expect($(`[data-testid="chat-message-user"]*=${FIRST_VISIBLE_PROMPT}`)).toBeDisplayed({ wait: 4_000 })
 
     const recent = $('[aria-label="Conversations récentes"]')
     const conversation = recent.$('.//div[@data-conversation-id]')
     await conversation.waitForDisplayed({ timeout: 4_000 })
     await expect(recent.$(`.//div[@data-conversation-id][.//span[normalize-space()="${FIRST_VISIBLE_TITLE}"]]`)).toBeDisplayed({ wait: 8_000 })
-    await expect($(`div.conversation-title=${FIRST_VISIBLE_TITLE}`)).toBeDisplayed()
+    await expect($(`.conversation-title=${FIRST_VISIBLE_TITLE}`)).toBeDisplayed()
     await expect(recent.$(`.//span[normalize-space()="${FIRST_VISIBLE_PROMPT}"]`)).not.toExist()
 
     await clickSidebar('Tâches')
@@ -152,15 +153,14 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await selectValue(await labelled('Mode Bob par défaut', 'select'), 'plan')
     await $('button=Enregistrer le projet').click()
 
-    const projectTitle = $(`h1=${PROJECT}`)
-    await projectTitle.waitForDisplayed({ timeout: 12_000 })
+    await waitForVisible(`h1=${PROJECT}`, 30_000)
     await expect($('strong=Valider les fonctions locales de Bob Work.')).toBeDisplayed()
     await expect($('p=Répondre en français et toujours citer les sources explicites.')).toBeDisplayed()
   })
 
   it('crée une conversation de projet, exécute Bob Shell et traite les prompts en file FIFO', async () => {
     await $('button=+ Nouvelle conversation').click()
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.waitForDisplayed()
 
     await composer.setValue(FIRST_PROMPT)
@@ -171,9 +171,9 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await browser.waitUntil(async () => (
       await $('[aria-label="Réflexion en cours"]').isDisplayed().catch(() => false)
       || await $('.working-indicator').isDisplayed().catch(() => false)
-      || await $('div.conversation-title').isDisplayed().catch(() => false)
+      || await $('.conversation-title').isDisplayed().catch(() => false)
     ), { timeout: 8_000, timeoutMsg: 'Bob n’a pas démarré la réflexion ni créé la conversation.' })
-    await expect($('div.conversation-title')).toBeDisplayed({ wait: 8_000 })
+    await expect($('.conversation-title')).toBeDisplayed({ wait: 8_000 })
     await composer.setValue(SECOND_PROMPT)
     const queue = $('button[aria-label="Ajouter le prompt à la file"]')
     await queue.waitForClickable({ timeout: 8_000 })
@@ -183,6 +183,8 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await expect($(`article.prompt-queue-item*=${SECOND_PROMPT}`)).toBeDisplayed()
 
     await browser.waitUntil(async () => {
+      const approval = $('.approval-overlay button.approval-btn-allow')
+      if (await approval.isDisplayed().catch(() => false)) { await approval.click(); return false }
       const paragraphs = await $$('p*=Réponse Bob E2E terminée.')
       const bubbles = await $$('div.msg-assistant*=Réponse Bob E2E terminée.')
       return paragraphs.length >= 2 || bubbles.length >= 2
@@ -193,13 +195,13 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await expect($('div.msg-assistant*=Analyse E2E explicite du projet.')).not.toExist()
     await expect($('section.prompt-queue')).not.toExist()
     await expect($('button[aria-label="Envoyer le prompt"]')).toBeDisplayed()
-    await expect($('div.conversation-title')).toBeDisplayed()
+    await expect($('.conversation-title')).toBeDisplayed()
     await expect($('//span[normalize-space()="Titre incorrect du second prompt"]')).not.toExist()
   })
 
   it('montre visuellement en temps réel Bob qui analyse, lit, teste puis termine', async () => {
     await clickSidebar('Nouveau chat')
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.waitForDisplayed()
     await composer.setValue(VISUAL_ACTIVITY_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
@@ -243,7 +245,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
 
   it('remonte une erreur structurée Bob Shell sans mélanger le résumé d’analyse avec la réponse', async () => {
     await clickSidebar('Nouveau chat')
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.waitForDisplayed()
     await composer.setValue(ERROR_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
@@ -317,7 +319,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
       await expect(unpinConversation).toBeDisplayed()
     }
 
-    const conversationTitle = (await $('div.conversation-title').getText()).trim()
+    const conversationTitle = (await $('.conversation-title').getText()).trim()
     const pinnedConversation = $(`//div[contains(@class, "sidebar-item")][contains(., "${conversationTitle}")][.//button[contains(@aria-label, "Désépingler")]]`)
     await pinnedConversation.waitForDisplayed({ timeout: 8_000 })
 
@@ -332,8 +334,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await $('button=+ Nouvelle').click()
     await expect($('div=Nouvelle planification')).toBeDisplayed()
 
-    await $('input[placeholder="Ex : Rapport quotidien"]').setValue(SCHEDULE)
-    await $('textarea[placeholder^="Génère un rapport"]').setValue('Produis un rapport E2E à partir des tâches terminées.')
+    await $('textarea[placeholder^="Génère un rapport"]').setValue(SCHEDULE + '\nProduis un rapport E2E à partir des tâches terminées.')
     await selectText(await $('//label[normalize-space()="Projet"]/following-sibling::select[1]'), PROJECT)
     await selectText(await $('//label[normalize-space()="Fréquence"]/following-sibling::select[1]'), 'Chaque jour')
     await $('button=Créer').click()
@@ -348,7 +349,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await expect($('small*=Tâche')).toBeDisplayed({ wait: 12_000 })
     await $('button=Fermer').click()
 
-    await $('button[title="Mettre en pause"]').click()
+    await $('button[title="En pause"]').click()
     await expect($('span=En pause')).toBeDisplayed()
   })
 
@@ -367,7 +368,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     )
     await clickSidebar('Nouveau chat')
     await clickSidebar('Plugins')
-    const pluginRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${PLUGIN}")]`)
+    const pluginRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${PLUGIN}")]`)
     await pluginRow.waitForDisplayed({ timeout: 10_000 })
     await pluginRow.$('button.skill-row-main').click()
     const pluginDetail = $(`aside[aria-label="Détails du plugin ${PLUGIN}"]`)
@@ -388,13 +389,13 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
 
   it('crée un plugin agentique Cloud Architect avec MCP puis exécute réellement son outil', async () => {
     await clickSidebar('Nouveau chat')
-    const creator = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const creator = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await creator.setValue(CREATE_AGENTIC_PLUGIN_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
     await expect($('p*=Plugin Cloud Architect Agent créé avec son serveur MCP')).toBeDisplayed({ wait: 12_000 })
 
     await clickSidebar('Plugins')
-    const pluginRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${AGENTIC_PLUGIN}")]`)
+    const pluginRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${AGENTIC_PLUGIN}")]`)
     await pluginRow.waitForDisplayed({ timeout: 10_000 })
     const enableToggle = pluginRow.$(`input[aria-label="Activer le plugin ${AGENTIC_PLUGIN}"]`)
     if (await enableToggle.isExisting()) await enableToggle.click()
@@ -425,19 +426,19 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
 
     await pluginDetail.$('button=Planifier').click()
     await expect($('div=Nouvelle planification')).toBeDisplayed()
-    await expect($('input[placeholder="Ex : Rapport quotidien"]')).toHaveValue('Revue cloud hebdomadaire')
+    await expect($('textarea[placeholder^="Génère un rapport"]')).toHaveValue('Revue cloud hebdomadaire')
     await expect($('textarea[placeholder^="Génère un rapport"]')).toHaveValue('Analyse les changements d’architecture cloud et priorise les risques.')
     await expect($('//label[normalize-space()="Mode Bob Shell"]/following-sibling::select[1]')).toHaveValue('plugin:agentic-cloud-architect-agent')
     await $('button=Annuler').click()
 
     await clickSidebar('Nouveau chat')
-    const prompt = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const prompt = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await $('button[title="Joindre un fichier ou un dossier"]').click()
     const pluginMenu = $('[role="menu"][aria-label="Ajouter une pièce jointe"]')
     const pluginChoice = pluginMenu.$(`//button[contains(@class, "attach-plugin-row")][contains(., "${AGENTIC_PLUGIN}")]`)
     await pluginChoice.waitForDisplayed({ timeout: 8_000 })
     await pluginChoice.click()
-    expect(await prompt.getValue()).toContain('@plugin:agentic-cloud-architect-agent')
+    expect(await composerValue(prompt)).toContain('@plugin:agentic-cloud-architect-agent')
     await prompt.addValue('Évalue une architecture AWS de paiements mono-région et donne le risque prioritaire.')
     await approveConfirmations()
     await $('button[aria-label="Envoyer le prompt"]').click()
@@ -457,13 +458,13 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
 
   it('détecte, compare, installe puis restaure une version de plugin agentique', async () => {
     await clickSidebar('Nouveau chat')
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.setValue(UPDATE_AGENTIC_PLUGIN_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
     await expect($('p*=La version 1.3.0 du plugin Cloud Architect Agent est prête')).toBeDisplayed({ wait: 12_000 })
 
     await clickSidebar('Plugins')
-    const pluginRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${AGENTIC_PLUGIN}")]`)
+    const pluginRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${AGENTIC_PLUGIN}")]`)
     await pluginRow.waitForDisplayed({ timeout: 10_000 })
     await expect(pluginRow.$('span=Mise à jour')).toBeDisplayed()
     await pluginRow.$('button.skill-row-main').click()
@@ -500,7 +501,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await $('button=Enregistrer').click()
     await expect($(`strong=${SKILL}`)).toBeDisplayed()
 
-    const skillRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${SKILL}")]`)
+    const skillRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${SKILL}")]`)
     await expect(skillRow).toBeDisplayed()
     await skillRow.$('input[type="checkbox"]').click()
     await expect(skillRow.$('input[type="checkbox"]')).not.toBeChecked()
@@ -511,7 +512,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await $('button=Enregistrer').click()
     await expect($('p=Description skill E2E modifiée.')).toBeDisplayed()
 
-    const modifiedSkill = $(`//div[contains(@class, "skill-list-row")][contains(., "${SKILL}")]`)
+    const modifiedSkill = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${SKILL}")]`)
     await approveConfirmations()
     await $('aside.skill-detail-panel').$('button=Supprimer').click()
     await expect(modifiedSkill).not.toExist()
@@ -569,7 +570,7 @@ describe('Bob Work — parcours macOS natifs de bout en bout', () => {
     await expect($('button=Effacer du coffre')).toBeDisplayed({ wait: 30_000 })
 
     await clickSidebar('Nouveau chat')
-    const sessionComposer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const sessionComposer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await sessionComposer.setValue('SESSION_SECRET_E2E')
     await $('button[aria-label="Envoyer le prompt"]').click()
     await expect($('p*=Réponse Bob E2E terminée.')).toBeDisplayed()

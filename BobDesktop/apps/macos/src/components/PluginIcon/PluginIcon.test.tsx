@@ -130,6 +130,30 @@ describe('PluginIcon', () => {
     }
   })
 
+  it('uses the IBM Consulting Advantage mark for ICA skills and plugins', () => {
+    expect(resolveSkillIcon({
+      slug: 'pptx-ibm',
+      name: 'PowerPoint IBM',
+      description: 'Build IBM PowerPoint decks.',
+      icon: 'powerpoint',
+      scope: 'global-ica',
+    })).toBe('ica')
+    expect(resolveSkillIcon({
+      slug: 'planning',
+      name: 'Planning',
+      scope: 'global-ica',
+    })).toBe('ica')
+    expect(resolvePluginIcon({
+      id: 'builtin-ica-pptx-ibm',
+      name: 'PowerPoint IBM',
+      manifest: { builtin: true, productFamily: 'ICA', vendor: 'IBM Consulting Advantage', runtimeFamily: 'ica', slug: 'pptx-ibm', icon: 'powerpoint' } as never,
+    })).toBe('ica')
+    render(<PluginIcon icon="ica" label="IBM Consulting Advantage" />)
+    const icon = screen.getByRole('img', { name: 'IBM Consulting Advantage' })
+    expect(icon).toHaveClass('plugin-icon--ica')
+    expect(icon.querySelector('img')).toHaveAttribute('src', expect.stringMatching(/^data:image\/svg\+xml,/))
+  })
+
   it('maps file extensions to type icons', () => {
     expect(iconForFileName('IBM_AXA_Brief_Mission.pptx')).toBe('powerpoint')
     expect(iconForFileName('/tmp/rapport.docx')).toBe('word')

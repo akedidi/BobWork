@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark">
+<style>html,body{margin:0;width:100%;height:100%;background:transparent}iframe{width:100%;height:100%;border:0;color-scheme:inherit}</style>
+</head><body><script>
+// Separate origin proxy. CSP comes from an HTTP header and is inherited by
+// srcdoc. The inner view has an opaque origin and no Tauri/native privileges.
+(() => {
+  if (window.parent === window) return;
+  const inner = document.createElement('iframe');
+  inner.title = 'MCP App';
+  inner.sandbox = 'allow-scripts';
+  inner.allow = "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-write 'none'; display-capture 'none'";
+  document.body.appendChild(inner);
+  let hostOrigin;
+  let loaded = false;
+  function allowed(origin) {
+    return ['tauri://localhost','http://tauri.localhost','https://tauri.localhost','http://localhost:1420'].includes(origin);
+  }
+  window.addEventListener('message', event => {
+    const data = event.data;
+    if (!data || data.jsonrpc !== '2.0') return;
+    if (event.source === window.parent && allowed(event.origin)) {
+      if (hostOrigin && hostOrigin !== event.origin) return;
+      hostOrigin = event.origin;
+      if (data.method === 'ui/notifications/sandbox-resource-ready') {
+        if (!loaded && typeof data.params?.html === 'string') {
+          loaded = true;
+          inner.srcdoc = data.params.html;
+        }
+      } else if (!String(data.method || '').startsWith('ui/notifications/sandbox-')) {
+        inner.contentWindow.postMessage(data, '*');
+      }
+    } else if (event.source === inner.contentWindow && hostOrigin && !String(data.method || '').startsWith('ui/notifications/sandbox-')) {
+      window.parent.postMessage(data, hostOrigin);
+    }
+  });
+  window.parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/sandbox-proxy-ready',params:{}}, '*');
+})();
+</script></body></html>

@@ -1,5 +1,5 @@
 import { browser, expect, $ } from '@wdio/globals'
-import {
+import { composerValue,
   clickNewProject,
   clickSidebar,
   ensureHomeReady,
@@ -7,6 +7,7 @@ import {
   openHomeChatComposer,
   openPluginPicker,
   waitForHomeChatIdle,
+  waitForVisible,
 } from '../helpers'
 
 describe('Bob Work — accueil, composeur et file de chat', () => {
@@ -17,7 +18,7 @@ describe('Bob Work — accueil, composeur et file de chat', () => {
   it('affiche l’accueil français avec placeholder et suggestions', async () => {
     await clickSidebar('Nouveau chat')
     await expect($('h1=Sur quoi travailler ?')).toBeDisplayed()
-    await expect($('textarea[placeholder="Sur quoi travailler ?"]')).toBeDisplayed()
+    await expect($('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')).toBeDisplayed()
     await expect($('div*=L’IA peut faire des erreurs. Vérifiez les résultats importants.')).toBeDisplayed()
     await expect($('div*=Préparer un brief client ou un plan de transformation')).toBeDisplayed()
     await expect($('div*=Rédiger une proposition commerciale ou un suivi d’opportunité')).toBeDisplayed()
@@ -44,10 +45,10 @@ describe('Bob Work — accueil, composeur et file de chat', () => {
     const save = $('button=Enregistrer le projet')
     await save.waitForClickable({ timeout: 12_000 })
     await save.click()
-    await $('h1=Projet Chat Vide E2E').waitForDisplayed({ timeout: 20_000 })
+    await waitForVisible('h1=Projet Chat Vide E2E', 30_000)
     await $('button=+ Nouvelle conversation').click()
     await expect($('span=Posez une question ou démarrez une tâche')).toBeDisplayed({ wait: 8_000 })
-    await expect($('textarea.composer-textarea')).toBeDisplayed()
+    await expect($('.composer-rich-editor.composer-textarea')).toBeDisplayed()
   })
 
   it('ajoute un plugin au composeur et affiche la puce de mention', async () => {
@@ -58,7 +59,7 @@ describe('Bob Work — accueil, composeur et file de chat', () => {
     const documents = menu.$('//button[contains(@class, "attach-plugin-row")][contains(., "Documents")]')
     await documents.waitForDisplayed({ timeout: 8_000 })
     await documents.click()
-    expect(await composer.getValue()).toContain('@plugin:builtin-documents')
+    expect(await composerValue(composer)).toContain('@plugin:bob-work-documents')
     await expect($('[aria-label="Composants du prompt"]')).toBeDisplayed()
     await expect($('button[aria-label="Retirer Documents"]')).toBeDisplayed()
     // Pièces jointes fichier/dossier : le sélecteur natif n’est pas stimuable ici

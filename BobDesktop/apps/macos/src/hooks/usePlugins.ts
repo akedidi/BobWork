@@ -5,7 +5,9 @@ import { useAppStore } from '../stores/appStore';
 import { PLUGIN_CONVERSATION_PROMPT } from '../lib/pluginBuilder';
 import type { Plugin, PluginCategory } from '@bob-work/shared-types';
 import { isEnabled } from '../lib/pluginUtils';
-import { isBuiltinPlugin, sortPluginsForDisplay } from '../lib/builtinCatalog';
+import { isBuiltinPlugin, isIcaPlugin, sortPluginsForDisplay } from '../lib/builtinCatalog';
+
+export { isIcaPlugin };
 
 export type PluginFilter = 'all' | 'ibm' | 'business' | 'enabled' | 'disabled';
 type Form = { name: string; description: string; instructions: string; category: PluginCategory };
@@ -95,7 +97,7 @@ export function isIbmProfessionPlugin(plugin: Pick<Plugin, 'id' | 'manifest'>): 
 }
 
 export function isIbmProductPlugin(plugin: Pick<Plugin, 'id' | 'manifest'>): boolean {
-  if (isIbmProfessionPlugin(plugin)) return false;
+  if (isIcaPlugin(plugin) || isIbmProfessionPlugin(plugin)) return false;
   const id = plugin.id.trim().toLocaleLowerCase();
   const manifest = plugin.manifest as unknown as Record<string, unknown> | undefined;
   const vendor = `${manifest?.vendor ?? manifest?.publisher ?? ''}`.trim().toLocaleLowerCase();
@@ -121,8 +123,9 @@ function catalogKey(plugin: Pick<Plugin, 'id' | 'name' | 'manifest'>): string {
 }
 
 export function hideBuiltinShadows(plugins: Plugin[]): Plugin[] {
-  const builtins = plugins.filter(isBuiltinPlugin);
-  return plugins.filter(plugin => {
+  const withoutIca = plugins.filter(plugin => !isIcaPlugin(plugin));
+  const builtins = withoutIca.filter(isBuiltinPlugin);
+  return withoutIca.filter(plugin => {
     if (isBuiltinPlugin(plugin) || !plugin.id.startsWith('agentic-')) return true;
     const key = catalogKey(plugin);
     const name = plugin.name.trim().toLocaleLowerCase();
@@ -139,7 +142,8 @@ export function groupPluginsForDisplay(plugins: Plugin[]): PluginListSection[] {
   const business: Plugin[] = [];
   const builtin: Plugin[] = [];
   for (const plugin of plugins) {
-    if (isIbmProfessionPlugin(plugin)) business.push(plugin);
+    if (isIcaPlugin(plugin)) continue;
+    else if (isIbmProfessionPlugin(plugin)) business.push(plugin);
     else if (isIbmProductPlugin(plugin)) ibm.push(plugin);
     else if (isBuiltinPlugin(plugin)) builtin.push(plugin);
     else personal.push(plugin);

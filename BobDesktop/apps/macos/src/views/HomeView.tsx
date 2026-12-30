@@ -69,17 +69,17 @@ export default function HomeView() {
           {t('home.title')}
         </h1>
 
-        <div style={{ width: '100%', maxWidth: 768 }}>
+        <div style={{ width: '100%', maxWidth: 800 }}>
           {/* Main Input Box (Composer) */}
-        <div style={{ width: '100%', maxWidth: 720 }}>
+        <div style={{ width: '100%', maxWidth: 800 }}>
           <Composer 
             placeholder={t('home.placeholder')} 
             showModePill 
             showProjectPill 
             focusRequestKey={routeState?.focusComposer ? location.key : undefined}
             
-            onSend={(text, mode, attachments, projectId) => {
-              navigate('/chat', { state: { initialPrompt: text, mode, attachmentPaths: attachments, projectId } })
+            onSend={(text, mode, attachments, projectId, runtime) => {
+              navigate('/chat', { state: { initialPrompt: text, mode, attachmentPaths: attachments, projectId, ...runtime } })
             }}
           />
           

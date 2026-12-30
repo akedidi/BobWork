@@ -13,12 +13,16 @@ import { errorMessage } from '../lib/errorMessage'
 import { useAppDialog } from '../components/AppDialog'
 import { useTransientStatus } from '../hooks/useTransientStatus'
 
+const PROJECT_COLORS = ['#6366f1', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777']
+
 type Form = {
-  name: string; description: string; objective: string; localPath: string; customInstructions: string;
+  name: string; description: string; objective: string; color: string; localPath: string; customInstructions: string;
   language: string; defaultMode: string; memoryEnabled: boolean; allowedFiles: string[];
-  allowedPlugins: string[]; allowedIntegrations: string[];
 }
-const EMPTY: Form = { name: '', description: '', objective: '', localPath: '', customInstructions: '', language: 'auto', defaultMode: 'agent', memoryEnabled: true, allowedFiles: [], allowedPlugins: [], allowedIntegrations: [] }
+const EMPTY: Form = {
+  name: '', description: '', objective: '', color: '', localPath: '', customInstructions: '',
+  language: 'auto', defaultMode: 'agent', memoryEnabled: true, allowedFiles: [],
+}
 
 export default function ProjectView() {
   const t = useT()
@@ -44,12 +48,12 @@ export default function ProjectView() {
     setEditing(isNew)
     setLoading(true)
     setLoadError(null)
-    const base = getBobModes().then(nextModes => { setModes(nextModes) })
+    const catalog = getBobModes().then(setModes)
     if (isNew || !id) {
-      base.catch(error => setLoadError(error)).finally(() => setLoading(false))
+      catalog.catch(error => setLoadError(error)).finally(() => setLoading(false))
       return
     }
-    Promise.all([getProject(id), getConversations(id), base]).then(([value, nextConversations]) => {
+    Promise.all([getProject(id), getConversations(id), catalog]).then(([value, nextConversations]) => {
       if (value) { setProject(value); setForm(fromProject(value)) }
       setConversations(nextConversations)
     }).catch(error => setLoadError(error)).finally(() => setLoading(false))
@@ -62,8 +66,8 @@ export default function ProjectView() {
       if (isNew) {
         let created = await createProject({
           name: form.name.trim(), description: form.description, objective: form.objective,
-          localPath: form.localPath || undefined, customInstructions: form.customInstructions,
-          language: 'auto', defaultMode: form.defaultMode,
+          color: form.color || undefined, localPath: form.localPath || undefined,
+          customInstructions: form.customInstructions, language: form.language, defaultMode: form.defaultMode,
         })
         created = await updateProject(created.id, updateInput(form))
         setProject(created)
@@ -75,7 +79,7 @@ export default function ProjectView() {
         navigate(`/project/${created.id}`, { replace: true })
         void getProjects().then(setSidebarProjects).catch(() => undefined)
       } else if (project) {
-        const updated = await updateProject(project.id, updateInput(form)); setProject(updated); setEditing(false); setStatus(t('project.saved'))
+        const updated = await updateProject(project.id, updateInput(form)); setProject(updated); setForm(fromProject(updated)); setEditing(false); setStatus(t('project.saved'))
       }
     } catch (error) { setStatus(errorMessage(error, t('project.saveFailed'))) } finally { setSaving(false) }
   }
@@ -118,6 +122,7 @@ export default function ProjectView() {
           <Summary title={t('project.objective')} value={project.objective || t('project.undefined')} />
           <Summary title={t('project.localFolder')} value={project.localPath || t('project.noFolderAssociated')} />
           <Summary title={t('project.defaultMode')} value={modes.find(mode => mode.slug === project.defaultMode)?.name ?? project.defaultMode ?? 'Agent'} />
+          <Summary title={t('project.language')} value={languageLabel(project.language, t)} />
           <Summary title={t('project.context')} value={project.memoryEnabled ? t('project.memoryEnabledSummary') : t('project.memoryDisabled')} />
         </div>
         {project.customInstructions && <section className="project-section"><h2>{t('project.instructions')}</h2><p className="project-instructions">{project.customInstructions}</p></section>}
@@ -131,7 +136,8 @@ export default function ProjectView() {
 }
 
 function ProjectEditor({ form, setForm, modes, saving, onSave }: {
-  form: Form; setForm: React.Dispatch<React.SetStateAction<Form>>; modes: BobMode[]; saving: boolean; onSave: () => void
+  form: Form; setForm: React.Dispatch<React.SetStateAction<Form>>; modes: BobMode[];
+  saving: boolean; onSave: () => void
 }) {
   const t = useT()
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm(current => ({ ...current, [key]: value }))
@@ -140,47 +146,81 @@ function ProjectEditor({ form, setForm, modes, saving, onSave }: {
     if (typeof path !== 'string') return
     if (key === 'localPath') set('localPath', path); else set('allowedFiles', Array.from(new Set([...form.allowedFiles, path])))
   }
+  const colors = form.color && !PROJECT_COLORS.includes(form.color) ? [form.color, ...PROJECT_COLORS] : PROJECT_COLORS
   return <div className="project-editor">
     <header><h1>{form.name ? t('project.configureNamed', { name: form.name }) : t('project.create')}</h1><p>{t('project.editorDescription')}</p></header>
     <label>{t('project.name')}<input autoFocus value={form.name} onChange={event => set('name', event.target.value)} /></label>
+    <div className="project-color-field">
+      <span>{t('project.color')}</span>
+      <div className="project-color-row">
+        {colors.map(color => (
+          <button
+            type="button"
+            key={color}
+            className={`project-color-swatch${form.color === color ? ' selected' : ''}`}
+            style={{ background: color }}
+            aria-label={color}
+            aria-pressed={form.color === color}
+            onClick={() => set('color', color)}
+          />
+        ))}
+      </div>
+    </div>
     <label>{t('project.description')}<textarea rows={2} value={form.description} onChange={event => set('description', event.target.value)} /></label>
     <label>{t('project.objective')}<textarea rows={2} value={form.objective} onChange={event => set('objective', event.target.value)} placeholder={t('project.objectivePlaceholder')} /></label>
     <label>{t('project.localFolder')}<div className="path-input"><input value={form.localPath} readOnly placeholder={t('project.noFolder')} /><button className="secondary-btn" onClick={() => chooseFolder('localPath')}>{t('project.choose')}</button></div></label>
     <label>{t('project.customInstructions')}<textarea rows={6} value={form.customInstructions} onChange={event => set('customInstructions', event.target.value)} placeholder={t('project.instructionsPlaceholder')} /></label>
-    <div className="project-form-grid"><label>{t('project.defaultMode')}<select value={form.defaultMode} onChange={event => set('defaultMode', event.target.value)}>{modes.map(mode => <option key={mode.slug} value={mode.slug}>{mode.name}</option>)}</select></label><label className="project-checkbox"><input type="checkbox" checked={form.memoryEnabled} onChange={event => set('memoryEnabled', event.target.checked)} /> {t('project.keepContext')}</label></div>
+    <div className="project-form-grid">
+      <label>{t('project.defaultMode')}<select value={form.defaultMode} onChange={event => set('defaultMode', event.target.value)}>{modes.map(mode => <option key={mode.slug} value={mode.slug}>{mode.name}</option>)}</select></label>
+      <label>{t('project.language')}<select value={form.language} onChange={event => set('language', event.target.value)}>
+        <option value="auto">{t('project.languageAuto')}</option>
+        <option value="fr">{t('settings.languageFr')}</option>
+        <option value="en">{t('settings.languageEn')}</option>
+        <option value="es">{t('settings.languageEs')}</option>
+      </select></label>
+    </div>
+    <label className="project-checkbox"><input type="checkbox" checked={form.memoryEnabled} onChange={event => set('memoryEnabled', event.target.checked)} /> {t('project.keepContext')}</label>
     <fieldset><legend>{t('project.allowedFolders')}</legend>{form.allowedFiles.map(path => <span className="attachment-chip" key={path}>{path}<button onClick={() => set('allowedFiles', form.allowedFiles.filter(value => value !== path))}>×</button></span>)}<button className="secondary-btn" onClick={() => chooseFolder('allowedFiles')}>+ {t('project.addFolder')}</button><p>{t('project.allowedFoldersHint')}</p></fieldset>
     <button className="btn-primary" disabled={!form.name.trim() || saving} onClick={onSave}>{saving ? t('project.saving') : t('project.save')}</button>
   </div>
 }
 
 function Summary({ title, value }: { title: string; value: string }) { return <div><small>{title}</small><strong>{value}</strong></div> }
-function fromProject(project: Project): Form {
+
+function languageLabel(language: string, t: (key: string) => string) {
+  if (language === 'auto') return t('project.languageAuto')
+  if (language === 'fr') return t('settings.languageFr')
+  if (language === 'en') return t('settings.languageEn')
+  if (language === 'es') return t('settings.languageEs')
+  return language
+}
+
+export function fromProject(project: Project): Form {
   return {
     name: project.name,
     description: project.description ?? '',
     objective: project.objective ?? '',
+    color: project.color ?? '',
     localPath: project.localPath ?? '',
     customInstructions: project.customInstructions ?? '',
-    language: 'auto',
+    language: project.language || 'auto',
     defaultMode: project.defaultMode ?? 'agent',
     memoryEnabled: project.memoryEnabled,
-    allowedFiles: project.allowedFiles,
-    allowedPlugins: [],
-    allowedIntegrations: [],
+    allowedFiles: project.allowedFiles ?? [],
   }
 }
-function updateInput(form: Form) {
+
+export function updateInput(form: Form) {
   return {
     name: form.name.trim(),
     description: form.description,
     objective: form.objective,
+    color: form.color || undefined,
     localPath: form.localPath || undefined,
     customInstructions: form.customInstructions,
-    language: 'auto',
+    language: form.language,
     defaultMode: form.defaultMode,
     memoryEnabled: form.memoryEnabled,
     allowedFiles: form.allowedFiles,
-    allowedPlugins: [],
-    allowedIntegrations: [],
   }
 }

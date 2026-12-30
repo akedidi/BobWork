@@ -71,6 +71,7 @@ const sqliteConnection = {
 
 describe('IntegrationsView', () => {
   beforeEach(() => {
+    window.localStorage.clear()
     Object.values(mocks).forEach(fn => fn.mockReset())
     mocks.getIntegrationStatuses.mockResolvedValue([])
     mocks.getMcpServers.mockResolvedValue([])
@@ -90,6 +91,52 @@ describe('IntegrationsView', () => {
     expect(screen.queryByText(/Catalogue OAuth Bob Work/)).not.toBeInTheDocument()
     expect(screen.queryByText(/Client Entra requis/)).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('propose un jeton API pour Monday déconnecté, pas un bouton OAuth trompeur', async () => {
+    mocks.getIntegrationStatuses.mockResolvedValue([{
+      integrationId: 'monday',
+      connected: false,
+      oauthClientConfigured: true,
+      deviceFlowAvailable: false,
+      scopeSatisfied: true,
+      lastTest: { ok: true, message: 'MCP OK', testedAt: '2026-08-11T11:36:00Z' },
+    }])
+    renderView()
+    const card = (await screen.findByText('Monday.com')).closest('[data-provider="monday"]') as HTMLElement
+    expect(within(card).getByText('Non connecté')).toBeVisible()
+    expect(within(card).queryByText('Connecté')).not.toBeInTheDocument()
+    expect(within(card).queryByText('Configuré')).not.toBeInTheDocument()
+    expect(within(card).queryByTestId('connection-test-ok')).not.toBeInTheDocument()
+    expect(within(card).getByRole('button', { name: 'Connecter avec un jeton API' })).toBeVisible()
+    expect(within(card).queryByRole('button', { name: 'Connecter avec ce jeton' })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Tester' })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Déconnecter' })).not.toBeInTheDocument()
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Connecter avec un jeton API' }))
+    expect(within(card).getByText('Monday.com → Avatar → Developers → My access tokens → API token')).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Enregistrer le jeton API' })).toBeDisabled()
+  })
+
+  it('affiche Tester et Déconnecter quand Monday est connecté', async () => {
+    mocks.getIntegrationStatuses.mockResolvedValue([{
+      integrationId: 'monday',
+      connected: true,
+      authMethod: 'token',
+      oauthClientConfigured: false,
+      deviceFlowAvailable: false,
+      scopeSatisfied: true,
+      lastTest: { ok: true, message: 'MCP OK', testedAt: '2026-08-11T11:36:00Z' },
+    }])
+    renderView()
+    const card = (await screen.findByText('Monday.com')).closest('[data-provider="monday"]') as HTMLElement
+    expect(within(card).getByText('Connecté')).toBeVisible()
+    expect(within(card).getByText('Jeton API')).toBeVisible()
+    expect(within(card).getByTestId('connection-test-ok')).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Tester' })).toBeVisible()
+    expect(within(card).getByRole('button', { name: 'Déconnecter' })).toBeVisible()
+    expect(within(card).queryByRole('button', { name: 'Connecter avec un jeton API' })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('button', { name: 'Connecter avec ce jeton' })).not.toBeInTheDocument()
   })
 
   it('montre une erreur de chargement et permet de réessayer', async () => {
@@ -227,7 +274,59 @@ describe('IntegrationsView', () => {
     expect(await screen.findByText('API protégée par clé')).toBeVisible()
     expect(screen.getByDisplayValue('finnhub')).toBeVisible()
     expect(screen.getByDisplayValue('FINNHUB_API_KEY')).toBeVisible()
-    expect(screen.getByText(/Formulaire prérempli pour FINNHUB_API_KEY/)).toBeVisible()
+    expect(screen.getByText(/Configuration à finaliser pour FINNHUB_API_KEY/)).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Configuration API à finaliser' })).toBeVisible()
+    expect(screen.getByText(/« finnhub » est préremplie/)).toBeVisible()
+  })
+
+  it('restaure une configuration API à finaliser sans conserver la clé', async () => {
+    window.localStorage.setItem('bob-work.pending-api-preset', JSON.stringify({
+      name: 'cerberus-smoke',
+      url: 'https://cerberus-api.example/v1',
+      authMode: 'bearer',
+      envName: 'API_KEY',
+    }))
+
+    renderView()
+
+    expect(await screen.findByRole('heading', { name: 'Configuration API à finaliser' })).toBeVisible()
+    expect(screen.getByDisplayValue('cerberus-smoke')).toBeVisible()
+    expect(screen.getByDisplayValue('https://cerberus-api.example/v1')).toBeVisible()
+    expect(screen.getByRole('combobox')).toHaveValue('bearer')
+    expect(screen.getByPlaceholderText('sk-… / token')).toHaveValue('')
+  })
+
+  it('affiche chaque API configurée une seule fois', async () => {
+    mocks.getMcpServers.mockResolvedValue([{
+      name: 'deepwiki',
+      transport: 'http',
+      commandOrUrl: 'https://deepwiki.example/api',
+      enabled: true,
+      raw: {},
+    }])
+    renderView()
+    fireEvent.click(await screen.findByRole('button', { name: 'APIs' }))
+
+    expect(await screen.findByText('APIs configurées')).toBeVisible()
+    expect(screen.getAllByText('deepwiki')).toHaveLength(1)
+    expect(screen.queryByText('Déjà configurées')).not.toBeInTheDocument()
+  })
+
+  it('préremplit la connexion SQLite depuis un prompt sans la créer silencieusement', async () => {
+    render(
+      <AppDialogProvider>
+        <MemoryRouter initialEntries={[{
+          pathname: '/integrations',
+          state: { tab: 'db', dbPreset: { name: 'local-sales', engine: 'sqlite', filePath: '/tmp/local-sales.sqlite' } },
+        }]}>
+          <IntegrationsView />
+        </MemoryRouter>
+      </AppDialogProvider>,
+    )
+    expect(await screen.findByTestId('db-connections-tab')).toBeVisible()
+    expect(await screen.findByDisplayValue('local-sales')).toBeVisible()
+    expect(screen.getByDisplayValue('/tmp/local-sales.sqlite')).toBeVisible()
+    expect(mocks.saveDbConnection).not.toHaveBeenCalled()
   })
 
   it('affiche l’onglet DB et enregistre une connexion SQLite', async () => {

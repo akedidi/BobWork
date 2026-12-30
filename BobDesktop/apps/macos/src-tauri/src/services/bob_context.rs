@@ -19,6 +19,7 @@ pub struct ContextUsage {
 }
 
 impl ContextUsage {
+    #[cfg(test)]
     pub fn ratio(&self) -> f64 {
         if self.window == 0 {
             return 0.0;
@@ -57,6 +58,9 @@ pub fn is_native_condense_command(message: &str) -> bool {
     let trimmed = message.trim();
     trimmed.eq_ignore_ascii_case("/condense") || trimmed.eq_ignore_ascii_case("/compact")
 }
+pub fn is_compaction_request(message:&str)->bool{
+    message.split_whitespace().next().is_some_and(|s|s.eq_ignore_ascii_case("/condense")||s.eq_ignore_ascii_case("/compact"))
+}
 
 /// Slash commands go to Bob as-is. `/compact` is an alias for native `/condense`.
 pub fn prompt_for_bob(message: &str) -> &str {
@@ -68,41 +72,13 @@ pub fn prompt_for_bob(message: &str) -> &str {
 }
 
 pub fn extract_context_usage(payload: &serde_json::Value) -> Option<ContextUsage> {
-    let tokens = first_u64(
-        payload,
-        &[
-            "contextTokens",
-            "context_tokens",
-            "input_tokens",
-            "prompt_tokens",
-        ],
-    )?;
-    let window = first_u64(
-        payload,
-        &["contextWindow", "context_window", "max_tokens", "limit"],
-    )
-    .unwrap_or(DEFAULT_CONTEXT_WINDOW);
-    Some(ContextUsage { tokens, window })
-}
-
-fn first_u64(value: &serde_json::Value, keys: &[&str]) -> Option<u64> {
-    match value {
-        serde_json::Value::Object(map) => {
-            for key in keys {
-                if let Some(found) = map.get(*key).and_then(as_u64) {
-                    return Some(found);
-                }
-            }
-            for nested in map.values() {
-                if let Some(found) = first_u64(nested, keys) {
-                    return Some(found);
-                }
-            }
-            None
-        }
-        serde_json::Value::Array(items) => items.iter().find_map(|item| first_u64(item, keys)),
-        _ => None,
+    if let Some(map)=payload.as_object(){
+        let tokens=["contextTokens","context_tokens"].iter().find_map(|k|map.get(*k).and_then(as_u64));
+        let window=["contextWindow","context_window"].iter().find_map(|k|map.get(*k).and_then(as_u64)).filter(|w|*w>0);
+        if let (Some(tokens),Some(window))=(tokens,window){return Some(ContextUsage{tokens,window});}
+        return map.values().find_map(extract_context_usage);
     }
+    payload.as_array().and_then(|values|values.iter().find_map(extract_context_usage))
 }
 
 fn as_u64(value: &serde_json::Value) -> Option<u64> {
@@ -120,6 +96,14 @@ fn as_u64(value: &serde_json::Value) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn requires_explicit_context_and_matching_capacity() {
+        for payload in [serde_json::json!({"input_tokens":100,"limit":200}),serde_json::json!({"contextTokens":100}),serde_json::json!({"contextTokens":100,"nested":{"contextWindow":200}}),serde_json::json!({"contextTokens":100,"contextWindow":0})] {assert!(extract_context_usage(&payload).is_none());}
+        assert!(is_compaction_request(" /compact preserve the plan"));
+        assert!(is_compaction_request("/condense extra context"));
+        assert!(!is_compaction_request("/compactness"));
+    }
 
     #[test]
     fn threshold_60_and_84_do_not_condense() {

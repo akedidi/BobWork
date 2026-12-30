@@ -41,6 +41,7 @@ import analyticsIcon from '../../assets/plugin-icons/analytics.svg'
 import wordIcon from '../../assets/plugin-icons/word.svg'
 import codegraphIcon from '../../assets/plugin-icons/codegraph.svg'
 import mapIcon from '../../assets/plugin-icons/map.svg'
+import icaIcon from '../../assets/plugin-icons/ica.svg'
 
 export type PluginIconId =
   | 'document'
@@ -84,12 +85,13 @@ export type PluginIconId =
   | 'plugin'
   | 'codegraph'
   | 'map'
+  | 'ica'
 
 const ICONS = new Set<string>([
   'document', 'word', 'powerpoint', 'excel', 'onenote', 'invest', 'computer', 'cloud', 'chrome',
   'github', 'aws', 'azure', 'gcp', 'ibm-cloud', 'watsonx', 'openshift', 'terraform', 'ansible', 'analytics', 'ibm-db2', 'ibm-z', 'qiskit',
   'slack', 'monday', 'outlook', 'teams', 'calendar', 'onedrive', 'meeting',
-  'agentic', 'designer', 'consultant', 'rfp', 'product', 'delivery', 'change', 'architecture', 'docling', 'plugin', 'codegraph', 'map',
+  'agentic', 'designer', 'consultant', 'rfp', 'product', 'delivery', 'change', 'architecture', 'docling', 'plugin', 'codegraph', 'map', 'ica',
 ])
 
 const ICON_SRC: Record<PluginIconId, string> = {
@@ -134,6 +136,7 @@ const ICON_SRC: Record<PluginIconId, string> = {
   plugin: pluginIcon,
   codegraph: codegraphIcon,
   map: mapIcon,
+  ica: icaIcon,
 }
 
 const PLUGIN_ID_ICON: Record<string, PluginIconId> = {
@@ -401,8 +404,12 @@ export function resolveSkillIcon(skill: {
   name?: string
   description?: string
   icon?: string | null
+  scope?: string | null
 }): string {
+  // IBM Consulting Advantage skills share one family mark (not Office/Chrome brands).
+  if (skill.scope === 'global-ica') return 'ica'
   const declared = skill.icon?.trim()
+  if (declared === 'ica') return 'ica'
   if (declared && !isPlaceholderIcon(declared) && (ICONS.has(declared) || isRemotePluginIcon(declared))) {
     return declared
   }
@@ -414,8 +421,25 @@ export function resolveIconFromText(...parts: Array<string | undefined | null>):
 }
 
 export function resolvePluginIcon(plugin: Pick<Plugin, 'id' | 'manifest'> & { name?: string }): string {
-  const manifest = plugin.manifest as { icon?: string; agentic?: boolean; slug?: string; description?: string } | undefined
+  const manifest = plugin.manifest as {
+    icon?: string
+    agentic?: boolean
+    slug?: string
+    description?: string
+    productFamily?: string
+    runtimeFamily?: string
+  } | undefined
+  const productFamily = `${manifest?.productFamily ?? ''}`.trim().toLocaleLowerCase()
+  const runtimeFamily = `${manifest?.runtimeFamily ?? ''}`.trim().toLocaleLowerCase()
+  if (
+    plugin.id.trim().toLocaleLowerCase().startsWith('builtin-ica-')
+    || productFamily === 'ica'
+    || runtimeFamily === 'ica'
+  ) {
+    return 'ica'
+  }
   const declared = manifest?.icon?.trim()
+  if (declared === 'ica') return 'ica'
   if (declared && !isPlaceholderIcon(declared) && (ICONS.has(declared) || isRemotePluginIcon(declared))) {
     return declared
   }
@@ -478,10 +502,18 @@ type PluginIconProps = {
   label?: string
 }
 
-export function PluginIcon({ icon, size = 'md', className, label }: PluginIconProps) {
+export function pluginIconPresentation(icon: PluginIconId | string | undefined) {
   const remote = isRemotePluginIcon(icon)
   const id = !remote && icon && ICONS.has(icon) ? (icon as PluginIconId) : 'plugin'
-  const src = remote ? icon! : ICON_SRC[id]
+  return {
+    id,
+    remote,
+    src: remote ? icon! : ICON_SRC[id],
+  }
+}
+
+export function PluginIcon({ icon, size = 'md', className, label }: PluginIconProps) {
+  const { remote, id, src } = pluginIconPresentation(icon)
   return (
     <span
       className={clsx(

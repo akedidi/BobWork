@@ -9,7 +9,7 @@ import { errorMessage } from '../lib/errorMessage'
 import { useLocation } from 'react-router-dom'
 import { useTransientStatus } from './useTransientStatus'
 
-type Tab = 'general' | 'bob' | 'instructions' | 'memory' | 'permissions' | 'tasks' | 'extensions' | 'runtimes' | 'remote' | 'ssh' | 'modes' | 'appearance' | 'data'
+type Tab = 'general' | 'bob' | 'ica' | 'instructions' | 'memory' | 'permissions' | 'tasks' | 'extensions' | 'runtimes' | 'remote' | 'ssh' | 'modes' | 'appearance' | 'data'
 
 export function useSettingsData() {
   const t = useT()
@@ -47,6 +47,7 @@ export function useSettingsData() {
   const [notificationBundleHint, setNotificationBundleHint] = useState('')
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
   const [appVersion, setAppVersion] = useState<string | null>(null)
+  const [appBuildInfo, setAppBuildInfo] = useState<{ id: string; timestamp: number } | null>(null)
   const [appName, setAppName] = useState('Bob Work')
   const [updateBusy, setUpdateBusy] = useState(false)
   const [status, setStatus] = useTransientStatus(3000)
@@ -117,6 +118,9 @@ export function useSettingsData() {
       .then(info => {
         const version = info.appVersion?.trim() || null
         setAppVersion(version)
+        if (info.buildId && Number.isFinite(info.buildTimestampMs) && info.buildTimestampMs! > 0) {
+          setAppBuildInfo({ id: info.buildId, timestamp: info.buildTimestampMs! })
+        }
         if (version) {
           useUpdateStore.setState(state => (
             state.currentVersion?.trim() ? {} : { currentVersion: version }
@@ -312,10 +316,23 @@ export function useSettingsData() {
       const dark = value === 'dark' || (value === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
       document.documentElement.classList.toggle('dark', dark)
     }
-    if (key === 'theme' || key === 'language' || key === 'remoteControlEnabled' || key === 'mcpGatewayEnabled' || key === 'mcpGatewayTools') {
+    if (key === 'theme' || key === 'language' || key === 'remoteControlEnabled' || key === 'mcpGatewayEnabled' || key === 'mcpGatewayTools' || key === 'agentProvider' || key === 'icaDefaultModel' || key === 'icaReasoningEffort' || key === 'icaVerifiedUrl' || key === 'icaKnownModels' || key === 'icaEndpointKind' || key === 'icaProfiles' || key === 'icaApiUrl') {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current)
       enqueueSettingsSave(next)
     }
+  }
+
+  const changeMany = (patch: Partial<AppSettings>) => {
+    settingsDirtyRef.current = true
+    const next = { ...latestSettingsRef.current, ...patch }
+    latestSettingsRef.current = next
+    setSettings(next)
+    if (patch.theme !== undefined) {
+      const dark = patch.theme === 'dark' || (patch.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches)
+      document.documentElement.classList.toggle('dark', dark)
+    }
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current)
+    enqueueSettingsSave(next)
   }
 
   return {
@@ -342,6 +359,7 @@ export function useSettingsData() {
     notificationBundleHint,
     updateInfo,
     appVersion,
+    appBuildInfo,
     appName,
     updateBusy,
     status,
@@ -355,6 +373,7 @@ export function useSettingsData() {
     orcaCliLoading,
     orcaCliError,
     refreshOrcaCliStatus,
-    change
+    change,
+    changeMany,
   }
 }

@@ -70,6 +70,104 @@ describe('deriveSubagentStatuses', () => {
     ])
     expect(statuses).toEqual([])
   })
+  it('tracks ICA spawn_subagent lifecycle with agent_id and worker step thinking', () => {
+    const statuses = deriveSubagentStatuses([
+      {
+        eventType: 'subagent_started',
+        title: 'Subagent started: Revue auth',
+        toolName: 'spawn_subagent',
+        payload: {
+          tool_id: 'call_1',
+          agent_id: 'ica-subagent-1',
+          name: 'Revue auth',
+          label: 'Revue auth',
+          objective: 'Vérifier le login',
+        },
+      },
+      {
+        eventType: 'step',
+        content: 'Tour 1 · gpt-4o',
+        payload: { agent_id: 'ica-subagent-1', name: 'Revue auth', depth: 1 },
+      },
+      {
+        eventType: 'thought',
+        content: 'Je lis AuthService.',
+        payload: { agent_id: 'ica-subagent-1', name: 'Revue auth' },
+      },
+      {
+        eventType: 'subagent_finished',
+        title: 'Subagent finished: Revue auth',
+        toolName: 'spawn_subagent',
+        content: '<task_result>\nLogin OK, 2 findings.\n</task_result>',
+        payload: {
+          tool_id: 'call_1',
+          agent_id: 'ica-subagent-1',
+          name: 'Revue auth',
+          status: 'success',
+        },
+      },
+    ])
+
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]).toMatchObject({
+      id: 'ica-subagent-1',
+      name: 'Revue auth',
+      state: 'completed',
+    })
+    expect(statuses[0].thinking).toContain('Tour 1 · gpt-4o')
+    expect(statuses[0].thinking).toContain('Je lis AuthService.')
+    expect(statuses[0].thinking).toContain('Login OK, 2 findings.')
+  })
+
+  it('reconciles Agno start and finish events when their transient ids differ', () => {
+    const statuses = deriveSubagentStatuses([
+      {
+        eventType: 'subagent_started',
+        title: 'Subagent started: architect',
+        payload: {
+          agent_id: 'agno-task-350fd1c5',
+          name: 'architect',
+          runtime: 'agno',
+        },
+      },
+      {
+        eventType: 'subagent_finished',
+        title: 'Subagent finished: architect',
+        payload: {
+          agent_id: 'agno-8367b36e-4e76-4191-8ffc-b40e94a7279d',
+          name: 'architect',
+          runtime: 'agno',
+          status: 'ok',
+        },
+      },
+      {
+        eventType: 'subagent_started',
+        title: 'Subagent started: code-reviewer',
+        payload: {
+          agent_id: 'agno-task-d19793d8',
+          name: 'code-reviewer',
+          runtime: 'agno',
+        },
+      },
+    ])
+
+    expect(statuses).toEqual([
+      { id: 'agno-task-350fd1c5', name: 'architect', state: 'completed', thinking: '' },
+      { id: 'agno-task-d19793d8', name: 'code-reviewer', state: 'running', thinking: '' },
+    ])
+  })
+
+  it('keeps successive Agno runs of the same role as distinct invocations', () => {
+    const statuses = deriveSubagentStatuses([
+      { eventType: 'subagent_started', payload: { agent_id: 'agno-task-1', name: 'implementer', runtime: 'agno' } },
+      { eventType: 'subagent_finished', payload: { agent_id: 'agno-result-1', name: 'Implementer', runtime: 'agno', status: 'ok' } },
+      { eventType: 'subagent_started', payload: { agent_id: 'agno-task-2', name: 'implementer', runtime: 'agno' } },
+      { eventType: 'subagent_finished', payload: { agent_id: 'agno-result-2', name: 'Implementer', runtime: 'agno', status: 'ok' } },
+    ])
+
+    expect(statuses).toHaveLength(2)
+    expect(statuses.map(status => status.state)).toEqual(['completed', 'completed'])
+  })
 })
 
 describe('SubagentStatusPanel', () => {

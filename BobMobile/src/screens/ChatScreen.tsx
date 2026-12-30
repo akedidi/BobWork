@@ -1,3 +1,8 @@
+import { sessionExecutionStatus } from '@bob-work/chat-display'
+import { BobFeaturesPanel } from '../components/BobFeaturesPanel'
+import { bobFeatureCopy } from '../bob/copy'
+import { remoteBobBridge } from '../bob/remote'
+import { safeActivityDetail } from '../activity'
 import { Ionicons } from '@expo/vector-icons'
 import * as Clipboard from 'expo-clipboard'
 import * as DocumentPicker from 'expo-document-picker'
@@ -10,32 +15,105 @@ import { Renderer, useMarkdown } from 'react-native-marked'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { SvgXml } from 'react-native-svg'
 import { WebView } from 'react-native-webview'
+import { ChatHeaderModelContext } from '../components/ChatScaffold'
+import { chatErgonomicsCopy, headerModelLabel } from '../ui/chatErgonomics'
 import { AppModal } from '../components/AppModal'
+import { ActivityTimeline } from '../components/ActivityTimeline'
+import { useConversationActivity } from '../useConversationActivity'
 import { ConversationMapCard } from '../components/ConversationMapCard'
-import { GrowingPromptInput } from '../components/GrowingPromptInput'
 import { NoProjectIcon } from '../components/NoProjectIcon'
+import { PromptAddMenu } from '../components/PromptAddMenu'
 import { PromptAutocompleteList } from '../components/PromptAutocompleteList'
-import { SelectedPluginChips } from '../components/SelectedPluginChips'
+import { PromptRichEditor, type PromptRichEditorHandle } from '../components/PromptRichEditor'
+import { PromptRichText } from '../components/PromptRichText'
 import { TaskPermissionsList } from '../components/TaskPermissionsList'
 import { isSubagentRelatedActivity, SubagentStatusPanel, type SubagentActivity } from '../components/SubagentStatusPanel'
 import { TopBar } from '../components/TopBar'
 import { AppContext } from '../context/AppContext'
+import type { TranslationKey } from '../i18n'
 import { modeLabel, riskLevelLabel } from '../labels'
 import { normalizeAssistantMarkdown } from '../markdown'
 import { mapSpecsFromToolsUsed } from '../mapSpec'
-import { addPluginReference, removePluginReference } from '../pluginReferences'
 import { formatMessageTimestamp } from '../messageTimestamp'
-import { applyPromptAutocomplete, buildPromptAutocompleteItems, detectPromptAutocomplete, type PromptAutocompleteItem } from '../promptAutocomplete'
-import { approvalGroupFromActionType } from '../taskPermissions'
+import { buildPromptAutocompleteItems, detectPromptAutocomplete, type PromptAutocompleteItem } from '../promptAutocomplete'
+import { buildPromptCapabilityOptions, parsePromptCapabilities, type PromptCapabilityOption } from '../promptCapabilities'
+import { approvalGroupFromActionType, groupsForMode, getVisibleTaskPermissions, sanitizeTaskApproval } from '../taskPermissions'
 import { getTaskApprovalSnapshot, grantPermissionForTask, hydrateTaskPermissionStore, useTaskApprovalStore } from '../taskPermissionStore'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { Approval, BobActivityPayload, BobSlashCommand, BobTokenPayload, Catalog, Conversation, FileChange, Message, ModeOption, Project, PromptAttachment, QueuedPrompt, RemoteArtifact } from '../types'
 import { isAllowedVisualizationRequest, safeVisualizationHtml, visualizationScrollScript } from '../visualizationHtml'
 
-export function ChatScreen({ conversation, onBack }: { conversation: Conversation; onBack: () => void }) {
+const ICA_CHAT_MODES: ModeOption[] = [
+  { id: 'ask', name: 'Ask', description: 'Answer without modifying files' },
+  { id: 'plan', name: 'Plan', description: 'Research and design a plan for review before implementation (.md/.txt only)' },
+  { id: 'orchestrator', name: 'Orchestrator', description: 'Delegate parallel work to specialist agents and replan when evidence changes the strategy' },
+]
+
+type AgentRuntimeKind = 'bob' | 'ica' | 'ollama' | 'custom'
+type InferenceRuntimeKind = Exclude<AgentRuntimeKind, 'bob'>
+
+function icaComposerMode(mode: string): string {
+  const slug = mode.trim().toLowerCase()
+  if (slug === 'auto') return 'auto'
+  if (slug === 'ask' || slug === 'quick_chat') return 'ask'
+  if (slug === 'plan' || slug === 'planning') return 'plan'
+  return 'orchestrator'
+}
+
+function bobComposerMode(mode: string): string {
+  if (mode === 'auto') return 'agent'
+  return mode === 'orchestrator' ? 'agent' : mode
+}
+
+function icaModeName(mode: string): string {
+  if (icaComposerMode(mode) === 'auto') return 'Auto'
+  return ICA_CHAT_MODES.find(item => item.id === icaComposerMode(mode))?.name ?? 'Orchestrator'
+}
+
+type Translate = (key: TranslationKey, params?: Record<string, string | number>) => string
+
+function runtimeLabel(kind: string, t: Translate): string {
+  if (kind === 'ollama') return t('providerOllama')
+  if (kind === 'custom') return t('providerCustom')
+  return t('providerIca')
+}
+
+function runtimeDescription(kind: string, t: Translate): string {
+  if (kind === 'ollama') return t('providerOllamaDesc')
+  if (kind === 'custom') return t('providerCustomDesc')
+  return t('providerIcaDesc')
+}
+
+function isAgentRuntimeKind(value: string): value is AgentRuntimeKind {
+  return value === 'bob' || value === 'ica' || value === 'ollama' || value === 'custom'
+}
+
+export function ChatScreen({ conversation, onBack, hideHeader = false }: { conversation: Conversation; onBack: () => void; hideHeader?: boolean }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const insets = useSafeAreaInsets()
-  const { api, bootstrap, history, liveEvents, approvals, setActiveConversationId, refreshApprovals, refreshHistory, t } = useContext(AppContext)
+  const { api, bootstrap, history, liveEvents, approvals, setActiveConversationId, refreshApprovals, refreshHistory, refreshBootstrap, t, language } = useContext(AppContext)
+  const configuredAgentRuntimes = useMemo(() => {
+    const runtime = bootstrap?.ica
+    if (!runtime) return []
+    if (runtime.runtimes?.length) return runtime.runtimes
+    // `agentSupport` is emitted by release-aware desktop builds. An empty
+    // runtime list then means that none of the allowed sources is configured;
+    // do not revive a disabled legacy endpoint through the compatibility path.
+    if (bootstrap?.agentSupport) return []
+    return runtime.ready ? [{ kind: runtime.endpointKind ?? 'ica', defaultModel: runtime.defaultModel, reasoningEffort: runtime.reasoningEffort, models: runtime.models }] : []
+  }, [bootstrap?.agentSupport, bootstrap?.ica])
+  const agentSupport = bootstrap?.agentSupport?.length
+    ? bootstrap.agentSupport.filter(isAgentRuntimeKind)
+    : ['bob', 'ica', 'ollama', 'custom'] satisfies AgentRuntimeKind[]
+  const bobSupported = agentSupport.includes('bob')
+  const runtimeSelectorVisible = agentSupport.length > 0
+  const icaReady = configuredAgentRuntimes.length > 0
   const taskApproval = useTaskApprovalStore()
+  const [featuresOpen, setFeaturesOpen] = useState(false), [restoreTarget, setRestoreTarget] = useState<string | undefined>()
+  const [restoreTargets, setRestoreTargets] = useState<string[]>([]), [answer, setAnswer] = useState(''), [answered, setAnswered] = useState<string[]>([])
+  const [acpQuestions, setAcpQuestions] = useState<{ id: string; question: string; options: string[] }[]>([])
   const [messages, setMessages] = useState<Message[]>([])
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
@@ -43,9 +121,11 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [sending, setSending] = useState(false)
-  const [mode, setMode] = useState(conversation.bobMode || bootstrap?.settings.defaultMode || 'agent')
+  const initialMode = conversation.bobMode || bootstrap?.settings.defaultMode || 'agent'
+  const [bobMode, setBobMode] = useState(bobComposerMode(initialMode))
+  const [agnoMode, setAgnoMode] = useState(icaComposerMode(initialMode))
   const [modes, setModes] = useState<ModeOption[]>([{ id: 'agent', name: 'agent' }, { id: 'plan', name: 'plan' }, { id: 'ask', name: 'ask' }])
-  const [catalog, setCatalog] = useState<Catalog>({ plugins: [], skills: [], integrations: [], mcpServers: [], dbConnections: [] })
+  const [catalog, setCatalog] = useState<Catalog>({ plugins: [], skills: [], integrations: [], mcpServers: [], dbConnections: [], capabilities: [] })
   const [slashCommands, setSlashCommands] = useState<BobSlashCommand[]>([])
   const [project, setProject] = useState<Project | null>(null)
   const [taskState, setTaskState] = useState<string | null>(null)
@@ -56,7 +136,20 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
   const [attachments, setAttachments] = useState<PromptAttachment[]>([])
   const [attachModal, setAttachModal] = useState(false)
   const [modeModal, setModeModal] = useState(false)
-  const [attachSearch, setAttachSearch] = useState('')
+  const [providerModal, setProviderModal] = useState(false)
+  const setHeaderModel = useContext(ChatHeaderModelContext)
+  const [modelModal, setModelModal] = useState(false)
+  const modelSaveLock = useRef(false)
+  const [modelSaving, setModelSaving] = useState(false)
+  const [modelSearch, setModelSearch] = useState('')
+  const [effortModal, setEffortModal] = useState(false)
+  const [agentProvider, setAgentProvider] = useState<'bob' | 'ica'>(bobSupported ? 'bob' : 'ica')
+  const [icaEndpointKind, setIcaEndpointKind] = useState<InferenceRuntimeKind>('ica')
+  const [icaModel, setIcaModel] = useState('')
+  const [icaEffort, setIcaEffort] = useState<'low' | 'medium' | 'high'>('medium')
+  const [icaModels, setIcaModels] = useState<string[]>([])
+  const icaLocalOverrideRef = useRef(false)
+  const icaPreferredRef = useRef(false)
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null)
   const [liveText, setLiveText] = useState('')
   const [subagentActivities, setSubagentActivities] = useState<SubagentActivity[]>([])
@@ -67,6 +160,89 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
   const loadedOlder = useRef(false)
   const userScrolled = useRef(false)
   const processedLiveEvent = useRef('')
+  const promptEditorRef = useRef<PromptRichEditorHandle>(null)
+  const promptSelectionRef = useRef({ start: 0, end: 0 })
+  const sendLockRef = useRef(false)
+
+  useEffect(() => {
+    const ica = bootstrap?.ica
+    if (!ica || !icaReady) {
+      icaPreferredRef.current = !bobSupported
+      const fallbackProvider = bobSupported ? 'bob' : 'ica'
+      setAgentProvider(fallbackProvider)
+      setIcaModels([])
+      return
+    }
+    if (!icaPreferredRef.current) {
+      icaPreferredRef.current = !bobSupported || ica.agentProvider === 'ica'
+    }
+    const nextProvider = !bobSupported || icaPreferredRef.current ? 'ica' : 'bob'
+    setAgentProvider(nextProvider)
+    const activeKind = (ica.endpointKind === 'ollama' || ica.endpointKind === 'custom') ? ica.endpointKind : 'ica'
+    const activeRuntime = configuredAgentRuntimes.find(item => item.kind === activeKind) ?? configuredAgentRuntimes[0]
+    if (activeRuntime && isAgentRuntimeKind(activeRuntime.kind) && activeRuntime.kind !== 'bob') setIcaEndpointKind(activeRuntime.kind)
+    if (!icaLocalOverrideRef.current) {
+      if (activeRuntime?.defaultModel) setIcaModel(activeRuntime.defaultModel)
+      if (activeRuntime?.reasoningEffort === 'low' || activeRuntime?.reasoningEffort === 'high' || activeRuntime?.reasoningEffort === 'medium') {
+        setIcaEffort(activeRuntime.reasoningEffort)
+      }
+    }
+    setIcaModels(activeRuntime?.models ?? [])
+  }, [bootstrap?.ica, bobSupported, configuredAgentRuntimes, icaReady])
+
+  const persistAgentRuntime = useCallback(async (patch: {
+    agentProvider?: 'bob' | 'ica'
+    icaEndpointKind?: InferenceRuntimeKind
+    icaDefaultModel?: string
+    icaReasoningEffort?: 'low' | 'medium' | 'high'
+  }) => {
+    if (!api) return
+    try {
+      const result = await api.updateAgentRuntime(patch)
+      if (patch.agentProvider) {
+        const nextProvider = patch.agentProvider
+        icaPreferredRef.current = nextProvider === 'ica'
+        setAgentProvider(nextProvider)
+      }
+      if (patch.icaEndpointKind) setIcaEndpointKind(patch.icaEndpointKind)
+      if (patch.icaDefaultModel) {
+        icaLocalOverrideRef.current = true
+        setIcaModel(patch.icaDefaultModel)
+      }
+      if (patch.icaReasoningEffort) {
+        icaLocalOverrideRef.current = true
+        setIcaEffort(patch.icaReasoningEffort)
+      }
+      setIcaModels(result.ica.models)
+      return true
+    } catch {
+      Alert.alert(t('error'), t('agentRuntimeUpdateFailed'))
+      return false
+    }
+  }, [api, t])
+
+  const selectAgentProvider = (next: 'bob' | 'ica') => {
+    if (next === 'bob' && !bobSupported) return
+    if (next === 'ica' && !icaReady) return
+    icaPreferredRef.current = next === 'ica'
+    setAgentProvider(next)
+    void persistAgentRuntime({ agentProvider: next })
+    setProviderModal(false)
+  }
+
+  const selectAgentRuntime = (kind: InferenceRuntimeKind) => {
+    const runtime = configuredAgentRuntimes.find(item => item.kind === kind)
+    if (!runtime) return
+    icaPreferredRef.current = true
+    icaLocalOverrideRef.current = true
+    setAgentProvider('ica')
+    setIcaEndpointKind(kind)
+    setIcaModel(runtime.defaultModel || runtime.models[0] || '')
+    setIcaModels(runtime.models)
+    setIcaEffort(runtime.reasoningEffort === 'low' || runtime.reasoningEffort === 'high' ? runtime.reasoningEffort : 'medium')
+    void persistAgentRuntime({ agentProvider: 'ica', icaEndpointKind: kind })
+    setProviderModal(false)
+  }
 
   useEffect(() => {
     setActiveConversationId(conversation.id)
@@ -97,6 +273,21 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
     } finally { if (mounted.current) setLoading(false) }
   }, [api, conversation.id])
 
+  const featuresBridge = useMemo(() => api ? remoteBobBridge(api, conversation.id, async draft => {
+    setLiveText(''); setPrompt(draft ?? ''); setPromptQueue([]); setEditingMessageId(null); setAttachments([])
+    await Promise.all([loadInitial(), refreshHistory(), refreshApprovals()])
+  }, async () => {
+    if (!api) return
+    const [commands, nextModes] = await Promise.all([api.slashCommands(), api.modes(), refreshBootstrap()])
+    if (mounted.current) { setSlashCommands(commands); setModes(nextModes) }
+  }) : null, [api, conversation.id, loadInitial, refreshHistory, refreshApprovals, refreshBootstrap])
+  useEffect(() => {
+    if (!api || !bootstrap?.bobFeatures?.restore) return
+    let disposed = false
+    void api.bobRestoreTargets(conversation.id).then(value => { if (!disposed) setRestoreTargets(value.targets) }).catch(() => { if (!disposed) setRestoreTargets([]) })
+    return () => { disposed = true }
+  }, [api, conversation.id, messages.length, bootstrap?.bobFeatures?.restore])
+
   const refreshLatest = useCallback(async () => {
     if (!api) return
     try {
@@ -120,21 +311,18 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
     if (api) void Promise.all([api.catalog(), api.modes(), api.projects(), api.slashCommands().catch(() => [])]).then(([nextCatalog, nextModes, projects, nextSlashCommands]) => {
       if (mounted.current) {
         const nextProject = projects.find(item => item.id === conversation.projectId) ?? null
-        const allowed = nextProject?.allowedPlugins ?? []
-        const allowedIntegrations = nextProject?.allowedIntegrations ?? []
         setProject(nextProject)
         setCatalog({
-          plugins: nextCatalog.plugins.filter(item => item.enabled && (allowed.length === 0 || allowed.includes(item.id))),
-          skills: nextCatalog.skills.filter(item => item.enabled && (allowed.length === 0 || allowed.includes(`skill:${item.slug}`))),
-          integrations: allowedIntegrations.length === 0
-            ? nextCatalog.integrations
-            : nextCatalog.integrations.filter(item => allowedIntegrations.includes(item.id)),
-          mcpServers: nextCatalog.mcpServers.filter(item => item.enabled && (allowedIntegrations.length === 0 || allowedIntegrations.includes(`mcp:${item.name}`))),
+          plugins: nextCatalog.plugins.filter(item => item.enabled),
+          skills: nextCatalog.skills.filter(item => item.enabled),
+          integrations: nextCatalog.integrations,
+          mcpServers: nextCatalog.mcpServers.filter(item => item.enabled),
           dbConnections: nextCatalog.dbConnections.filter(item => item.enabled),
+          capabilities: nextCatalog.capabilities ?? [],
         })
         setModes(nextModes)
         setSlashCommands(nextSlashCommands)
-        if (!conversation.bobMode && nextProject?.defaultMode) setMode(nextProject.defaultMode)
+        if (!conversation.bobMode && nextProject?.defaultMode) setBobMode(bobComposerMode(nextProject.defaultMode))
       }
     }).catch(() => undefined)
     const timer = setInterval(() => void refreshLatest(), 2500)
@@ -154,6 +342,9 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
     if (processedLiveEvent.current === key) return
     processedLiveEvent.current = key
     const payload = envelope.payload && typeof envelope.payload === 'object' ? envelope.payload as Record<string, unknown> : {}
+    if (envelope.type === 'bob-shell-changed' && api) {
+      void Promise.all([api.slashCommands(), api.modes()]).then(([commands, nextModes]) => { if (mounted.current) { setSlashCommands(commands); setModes(nextModes) } }).catch(() => {})
+    }
     if (envelope.type === 'bob-token') {
       const token = payload as unknown as BobTokenPayload
       if (token.conversationId === conversation.id && token.eventType === 'text') {
@@ -165,6 +356,11 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
       const activity = payload as unknown as BobActivityPayload
       if (activity.conversationId === conversation.id) {
         setCurrentTaskId(activity.taskId ?? null)
+        if (activity.eventType === 'current_mode_update' && typeof activity.payload?.currentModeId === 'string') setBobMode(activity.payload.currentModeId)
+        if (activity.eventType === 'available_commands_update' && Array.isArray(activity.payload?.availableCommands)) {
+          const native = activity.payload.availableCommands as { name?: unknown; description?: unknown }[]
+          setSlashCommands(native.filter(c => typeof c.name === 'string').map(c => ({ name: c.name as string, description: typeof c.description === 'string' ? c.description : '', source: 'acp' })))
+        }
         const event: SubagentActivity = {
           eventType: activity.eventType || activity.type || '',
           title: activity.title,
@@ -188,7 +384,7 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
       }
     }
     if (envelope.type === 'bob-session-done' && payload.conversationId === conversation.id) {
-      setTaskState(payload.success === true ? 'completed' : 'failed')
+      setTaskState(sessionExecutionStatus(payload))
       void refreshLatest().finally(() => setLiveText(''))
       void refreshHistory()
     }
@@ -232,7 +428,11 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
         mcpNames: item.mcpNames,
         dbNames: item.dbNames,
         attachments: item.attachments,
-        taskApproval: item.taskApproval ?? getTaskApprovalSnapshot(),
+        taskApproval: sanitizeTaskApproval(item.taskApproval ?? getTaskApprovalSnapshot(), getVisibleTaskPermissions(groupsForMode(item.mode)).map(item => item.id)),
+        agentProvider: item.agentProvider,
+        icaEndpointKind: item.icaEndpointKind,
+        icaModel: item.icaModel,
+        icaReasoningEffort: item.icaReasoningEffort,
       }
       const response = item.editMessageId
         ? await api.resendPrompt(conversation.id, item.editMessageId, input)
@@ -250,29 +450,55 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
   }, [api, conversation.id, refreshLatest, t])
 
   const bobWorking = ['starting', 'running', 'queued', 'awaiting_info', 'awaiting_approval', 'paused'].includes(taskState ?? '')
+  const activity = useConversationActivity(api, conversation.id, conversationTasks.map(task => task.id), currentTaskId, bobWorking, liveEvents)
+  const icaSelected = icaReady && agentProvider === 'ica'
+  const selectedMode = icaSelected ? agnoMode : bobMode
+  const setSelectedMode = (next: string) => {
+    if (icaSelected) { setAgnoMode(next); return }
+    if (bobWorking && currentTaskId && bootstrap?.bobFeatures?.acp && api) {
+      void api.bobSession(currentTaskId, { mode: next }).then(() => setBobMode(next)).catch(() => Alert.alert(t('error'), bobFeatureCopy(language).failed))
+    } else setBobMode(next)
+  }
+  const visibleModes = icaSelected
+    ? [{ id: 'auto', name: t('autoMode'), description: t('autoModeDesc') }, ...ICA_CHAT_MODES]
+    : modes
+  const selectedModeSlug = icaSelected ? icaComposerMode(agnoMode) : bobMode
+  const normalizedModelSearch = modelSearch.trim().toLocaleLowerCase()
+  const filteredIcaModels = normalizedModelSearch
+    ? icaModels.filter(item => item.toLocaleLowerCase().includes(normalizedModelSearch))
+    : icaModels
   const showSubagentStatus = bobWorking && subagentActivities.length > 0
   const waitingForInfo = taskState === 'awaiting_info'
   const send = async () => {
-    if (!api || !prompt.trim() || sending) return
-    const item: QueuedPrompt = {
-      id: `${Date.now()}-${Math.random()}`,
-      prompt: prompt.trim(),
-      mode,
-      projectId: conversation.projectId ?? undefined,
-      pluginIds: [...pluginIds],
-      skillSlugs: [...skillSlugs],
-      mcpNames: [...mcpNames],
-      dbNames: [...dbNames],
-      attachments: [...attachments],
-      editMessageId: editingMessageId ?? undefined,
-      taskApproval: getTaskApprovalSnapshot(),
+    if (!api || !prompt.trim() || sending || sendLockRef.current) return
+    sendLockRef.current = true
+    try {
+      const item: QueuedPrompt = {
+        id: `${Date.now()}-${Math.random()}`,
+        prompt: prompt.trim(),
+        mode: selectedMode,
+        projectId: conversation.projectId ?? undefined,
+        pluginIds: [...pluginIds],
+        skillSlugs: [...skillSlugs],
+        mcpNames: [...mcpNames],
+        dbNames: [...dbNames],
+        attachments: [...attachments],
+        editMessageId: editingMessageId ?? undefined,
+        taskApproval: getTaskApprovalSnapshot(),
+        agentProvider,
+        icaEndpointKind: agentProvider === 'ica' ? icaEndpointKind : undefined,
+        icaModel: agentProvider === 'ica' ? icaModel : undefined,
+        icaReasoningEffort: agentProvider === 'ica' ? icaEffort : undefined,
+      }
+      setPrompt(''); setAttachments([])
+      if (bobWorking && !waitingForInfo && !editingMessageId) {
+        setPromptQueue(current => [...current, item])
+        return
+      }
+      await dispatchPrompt(item)
+    } finally {
+      sendLockRef.current = false
     }
-    setPrompt(''); setAttachments([])
-    if (bobWorking && !waitingForInfo && !editingMessageId) {
-      setPromptQueue(current => [...current, item])
-      return
-    }
-    await dispatchPrompt(item)
   }
 
   useEffect(() => {
@@ -327,43 +553,41 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
     } catch { Alert.alert(t('error'), t('uploadFailed')) }
   }
 
-  const toggle = (value: string, values: string[], setter: (next: string[]) => void) => setter(values.includes(value) ? values.filter(item => item !== value) : [...values, value])
-  const togglePlugin = (pluginId: string) => {
-    const removing = pluginIds.includes(pluginId)
-    setPluginIds(current => removing ? current.filter(item => item !== pluginId) : [...current, pluginId])
-    setPrompt(current => removing ? removePluginReference(current, pluginId) : addPluginReference(current, pluginId))
-  }
-  const removePlugin = (pluginId: string) => {
-    setPluginIds(current => current.filter(item => item !== pluginId))
-    setPrompt(current => removePluginReference(current, pluginId))
-  }
-  const selectedTools = pluginIds.length + skillSlugs.length + mcpNames.length + dbNames.length
-  const selectedPlugins = catalog.plugins.filter(item => pluginIds.includes(item.id))
-  const autocompleteItems = useMemo(() => buildPromptAutocompleteItems(prompt, catalog, slashCommands), [catalog, prompt, slashCommands])
-  const autocompleteQuery = detectPromptAutocomplete(prompt)
-  const selectAutocomplete = (item: PromptAutocompleteItem) => {
-    const active = detectPromptAutocomplete(prompt)
-    if (!active) return
-    setPrompt(applyPromptAutocomplete(prompt, active, item.insert))
-    if (!item.resourceId) return
-    const resourceId = item.resourceId
-    const addUnique = (current: string[]) => current.includes(resourceId) ? current : [...current, resourceId]
-    if (item.kind === 'plugin') setPluginIds(addUnique)
-    else if (item.kind === 'skill' || item.kind === 'integration') setSkillSlugs(addUnique)
-    else if (item.kind === 'mcp') setMcpNames(addUnique)
-    else if (item.kind === 'db') setDbNames(addUnique)
-  }
-  const attachQuery = attachSearch.trim().toLocaleLowerCase()
-  const matchesAttachQuery = (...parts: Array<string | null | undefined>) =>
-    !attachQuery || parts.join(' ').toLocaleLowerCase().includes(attachQuery)
-  const visiblePlugins = catalog.plugins.filter(item => matchesAttachQuery(item.id, item.name, item.description))
-  const visibleSkills = catalog.skills.filter(item => matchesAttachQuery(item.slug, item.name, item.description))
-  const visibleIntegrations = catalog.integrations.filter(item => matchesAttachQuery(item.id, item.name))
-  const visibleMcpServers = catalog.mcpServers.filter(item => matchesAttachQuery(item.name, item.transport, item.status))
-  const visibleDbConnections = catalog.dbConnections.filter(item => matchesAttachQuery(item.name, item.engine))
-  const closeAttachModal = () => {
+  const captureImage = async () => {
     setAttachModal(false)
-    setAttachSearch('')
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    if (!permission.granted) { Alert.alert(t('error'), t('cameraPermission')); return }
+    try {
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], base64: true, quality: .86 })
+      if (result.canceled) return
+      const prepared = result.assets.flatMap((asset, index) => asset.base64 ? [{
+        id: `${Date.now()}-camera-${index}`,
+        name: asset.fileName ?? `camera-${index + 1}.jpg`,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+        dataBase64: asset.base64,
+      }] : [])
+      setAttachments(current => [...current, ...prepared])
+    } catch { Alert.alert(t('error'), t('uploadFailed')) }
+  }
+
+  const capabilityOptions = useMemo(() => buildPromptCapabilityOptions(catalog, attachments), [attachments, catalog])
+  useEffect(() => {
+    const active = parsePromptCapabilities(prompt).filter(part => part.type === 'capability')
+    const unique = (kind: string) => [...new Set(active.filter(part => part.kind === kind).map(part => part.id))]
+    setPluginIds(unique('plugin'))
+    setSkillSlugs([...unique('skill'), ...unique('integration').map(id => `bob-work-${id}`)])
+    setMcpNames(unique('mcp'))
+    setDbNames(unique('db'))
+  }, [prompt])
+  const autocompleteItems = useMemo(() => buildPromptAutocompleteItems(prompt, catalog, slashCommands, promptSelectionRef.current.end), [catalog, prompt, slashCommands])
+  const autocompleteQuery = detectPromptAutocomplete(prompt, promptSelectionRef.current.end)
+  const selectAutocomplete = (item: PromptAutocompleteItem) => {
+    const active = detectPromptAutocomplete(prompt, promptSelectionRef.current.end)
+    if (!active) return
+    const end = item.insert.endsWith(' ') && /\s/.test(prompt[promptSelectionRef.current.end] ?? '')
+      ? promptSelectionRef.current.end + 1
+      : promptSelectionRef.current.end
+    promptEditorRef.current?.replaceRange(active.startIndex, end, item.insert)
   }
   const showWorkingLoader = ['starting', 'running', 'queued'].includes(taskState ?? '') && conversationApprovals.length === 0
   const showTaskActions = !bobWorking && latestTask && ['failed', 'cancelled'].includes(latestTask.state)
@@ -397,9 +621,45 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
     } catch { Alert.alert(t('error'), t('approvalFailed')) } finally { setActionBusy(null) }
   }
 
+  const featureCopy = bobFeatureCopy(language)
+  useEffect(() => {
+    setAcpQuestions([]); setAnswer('')
+    if (!api || !currentTaskId || !bobWorking || icaSelected || !bootstrap?.bobFeatures?.acp) return
+    let disposed = false, loading = false
+    const syncQuestions = async () => {
+      if (loading) return
+      loading = true
+      try { const value = await api.bobSessionState(currentTaskId); if (!disposed) setAcpQuestions(value.active && Array.isArray(value.questions) ? value.questions.filter(q => q && typeof q.id === 'string' && typeof q.question === 'string' && Array.isArray(q.options)).slice(0, 32) : []) }
+      catch { if (!disposed) setAcpQuestions([]) }
+      finally { loading = false }
+    }
+    void syncQuestions(); const timer = setInterval(() => void syncQuestions(), 2500)
+    return () => { disposed = true; clearInterval(timer) }
+  }, [api, currentTaskId, bobWorking, icaSelected, bootstrap?.bobFeatures?.acp])
+  const pending = acpQuestions.find(q => !answered.includes(q.id))
+  const pendingQuestion = pending ? { payload: pending } : undefined
+  useEffect(() => { setAnswer('') }, [pending?.id])
+  const answerQuestion = async () => {
+    if (!api || !currentTaskId || !pendingQuestion || !answer.trim() || actionBusy) return
+    const id = pendingQuestion.payload!.id as string
+    setActionBusy('acp-input')
+    try { await api.bobSession(currentTaskId, { requestId: id, text: answer }); setAnswered(previous => [...previous, id]); setAnswer('') }
+    catch { Alert.alert(t('error'), featureCopy.failed) }
+    finally { setActionBusy(null) }
+  }
+
+  useEffect(() => {
+    if (!setHeaderModel || !hideHeader) return
+    setHeaderModel({ label: icaSelected ? headerModelLabel(icaModel || 'IBM ICA') : 'IBM Bob', subtitle: icaSelected ? runtimeLabel(icaEndpointKind, t) : undefined, accessibilityLabel: `${chatErgonomicsCopy[language].model} : ${icaSelected ? icaModel : 'IBM Bob'}`, disabled: bobWorking || sending, onPress: () => { if (icaSelected && icaReady) setModelModal(true); else setProviderModal(true) } })
+    return () => setHeaderModel(null)
+  }, [setHeaderModel, hideHeader, icaSelected, icaModel, icaEndpointKind, icaReady, language, bobWorking, sending])
+
   return (
-    <KeyboardAvoidingView style={commonStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.bottom : 0}>
-      <TopBar title={conversation.title} subtitle={`${project?.name ?? t('noProject')} · ${modes.find(item => item.id === mode)?.name ?? mode}`} subtitleLeading={!project ? <NoProjectIcon size={12} /> : undefined} onBack={onBack} />
+    <KeyboardAvoidingView enabled={false} style={commonStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.top + (hideHeader ? 64 : 0) : 0}>
+      {!hideHeader && <TopBar title={conversation.title} subtitle={`${project?.name ?? t('noProject')} · ${icaSelected ? icaModeName(agnoMode) : modes.find(item => item.id === bobMode)?.name ?? bobMode}`} subtitleLeading={!project ? <NoProjectIcon size={12} /> : undefined} onBack={onBack} />}
+      {bobSupported && !icaSelected && featuresBridge && <Pressable testID="remote-bob-features" accessibilityRole="button" onPress={() => { setRestoreTarget(undefined); setFeaturesOpen(true) }} style={{ minHeight: 42, padding: 12, flexDirection: 'row', gap: 8 }}><Ionicons name="shield-checkmark-outline" color={colors.accent} size={18} /><Text style={{ color: colors.text }}>{featureCopy.title}</Text></Pressable>}
+      {featuresBridge && <BobFeaturesPanel visible={featuresOpen} bridge={featuresBridge} language={language} running={bobWorking} initialTarget={restoreTarget} onClose={() => setFeaturesOpen(false)} />}
+      {pendingQuestion && bobWorking && <View testID="bob-acp-question" style={{ padding: 12, gap: 8 }}><Text style={{ color: colors.text }}>{featureCopy.question}</Text><Text selectable style={{ color: colors.text }}>{safeActivityDetail(pendingQuestion.payload?.question)}</Text>{Array.isArray(pendingQuestion.payload?.options) && (pendingQuestion.payload.options as unknown[]).filter((o): o is string => typeof o === 'string').map(option => <Pressable key={option} accessibilityRole="button" style={{ padding: 8 }} onPress={() => setAnswer(option)}><Text style={{ color: colors.accent }}>{safeActivityDetail(option)}</Text></Pressable>)}<TextInput testID="bob-acp-answer" style={commonStyles.input} value={answer} onChangeText={setAnswer} placeholder={featureCopy.answer} /><Pressable testID="bob-acp-send" accessibilityRole="button" disabled={!answer.trim() || actionBusy !== null} style={{ padding: 10 }} onPress={() => void answerQuestion()}><Text style={{ color: colors.accent }}>{featureCopy.send}</Text></Pressable></View>}
       {loading ? <View style={commonStyles.empty}><ActivityIndicator color={colors.accent} /></View> : (
         <FlatList
           inverted
@@ -408,14 +668,16 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
           style={styles.messages}
           contentContainerStyle={[styles.messagesContent, messages.length === 0 && { flexGrow: 1 }]}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           onScrollBeginDrag={() => { userScrolled.current = true }}
           onEndReached={() => { if (userScrolled.current) void loadOlder() }}
           onEndReachedThreshold={.35}
-          renderItem={({ item }) => <MessageBubble message={item} onEdit={item.author === 'user' ? () => { setEditingMessageId(item.id); setPrompt(item.content); setAttachments([]) } : undefined} />}
+          renderItem={({ item }) => <MessageBubble message={item} capabilities={capabilityOptions} onRestore={item.author === 'user' && !bobWorking && restoreTargets.includes(item.id) ? () => { setRestoreTarget(item.id); setFeaturesOpen(true) } : undefined} onEdit={item.author === 'user' ? () => { setEditingMessageId(item.id); setPrompt(item.content); setAttachments([]) } : undefined} />}
           ItemSeparatorComponent={() => <View style={{ height: 9 }} />}
-          ListHeaderComponent={liveText
-            ? <StreamingResponseBubble text={liveText} />
-            : showWorkingLoader ? <TypingDots accessibilityLabel={t('bobWorking')} /> : null}
+          ListHeaderComponent={<>
+            <ActivityTimeline key={conversation.id} testID="remote-activity" events={activity.events} language={language} running={bobWorking} error={activity.error} onRetry={activity.retry} />
+            {liveText ? <StreamingResponseBubble text={liveText} /> : showWorkingLoader ? <TypingDots accessibilityLabel={t('bobWorking')} /> : null}
+          </>}
           ListFooterComponent={loadingOlder ? <View style={styles.older}><ActivityIndicator size="small" color={colors.accent} /><Text style={styles.olderText}>{t('loadingOlder')}</Text></View> : null}
           ListEmptyComponent={<View style={commonStyles.empty}><Ionicons name="sparkles-outline" size={44} color={colors.accent} /><Text style={commonStyles.emptyText}>{t('noMessages')}</Text></View>}
         />
@@ -431,23 +693,39 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
           {!bobWorking && latestTask && ['failed', 'cancelled'].includes(latestTask.state) ? <Pressable style={styles.taskAction} onPress={retryCurrentTask} disabled={actionBusy !== null}><Ionicons name="refresh-outline" size={17} color={colors.accent} /><Text style={styles.taskActionText}>{t('retryTask')}</Text></Pressable> : null}
         </View> : null}
         {editingMessageId ? <View style={styles.composerBanner}><Ionicons name="create-outline" size={15} color={colors.accent} /><Text style={styles.composerBannerText}>{t('editingPrompt')}</Text><Pressable accessibilityLabel={t('cancelEdit')} onPress={() => { setEditingMessageId(null); setPrompt('') }}><Ionicons name="close-circle" size={18} color={colors.textMuted} /></Pressable></View> : null}
-        <SelectedPluginChips plugins={selectedPlugins} accessibilityLabel={t('selectedPlugins')} removeLabel={name => t('removePlugin', { name })} onRemove={removePlugin} />
-        {attachments.length > 0 && <ScrollView horizontal style={styles.attachmentScroller} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachments}>{attachments.map(attachment => <View style={styles.attachment} key={attachment.id}><Ionicons name={attachment.mimeType?.startsWith('image/') ? 'image-outline' : 'document-outline'} size={15} color={colors.accent} /><Text style={styles.attachmentName} numberOfLines={1}>{attachment.name}</Text><Pressable onPress={() => setAttachments(current => current.filter(item => item.id !== attachment.id))}><Ionicons name="close-circle" size={17} color={colors.textMuted} /></Pressable></View>)}</ScrollView>}
+        {attachments.length > 0 && <ScrollView horizontal style={styles.attachmentScroller} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.attachments}>{attachments.map(attachment => <View style={styles.attachment} key={attachment.id}><Ionicons name={attachment.mimeType?.startsWith('image/') ? 'image-outline' : 'document-outline'} size={15} color={colors.accent} /><Text style={styles.attachmentName} numberOfLines={1}>{attachment.name}</Text><Pressable accessibilityRole="button" accessibilityLabel={`${t('remove')} ${attachment.name}`} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }} onPress={() => setAttachments(current => current.filter(item => item.id !== attachment.id))}><Ionicons name="close-circle" size={17} color={colors.textMuted} /></Pressable></View>)}</ScrollView>}
         <PromptAutocompleteList items={autocompleteItems} title={t(autocompleteQuery?.trigger === '/' ? 'bobCommands' : 'addToPrompt')} onSelect={selectAutocomplete} />
         <View style={styles.promptRow}>
-          <Pressable style={styles.plus} onPress={() => { setAttachSearch(''); setAttachModal(true) }} accessibilityLabel={t('attach')}>
+          <Pressable style={styles.plus} onPress={() => setAttachModal(true)} accessibilityLabel={t('attach')}>
             <Ionicons name="add" size={25} color={colors.text} />
-            {selectedTools > 0 ? <View style={styles.plusBadge}><Text style={styles.plusBadgeText}>{selectedTools}</Text></View> : null}
           </Pressable>
-          <GrowingPromptInput style={styles.prompt} value={prompt} onChangeText={setPrompt} placeholder={t('promptPlaceholder')} placeholderTextColor={colors.textMuted} accessibilityLabel={t('promptPlaceholder')} />
+          <PromptRichEditor ref={promptEditorRef} style={styles.prompt} value={prompt} capabilities={capabilityOptions} onChangeText={setPrompt} onSelectionChange={selection => { promptSelectionRef.current = selection }} placeholder={t('promptPlaceholder')} />
           {bobWorking && currentTaskId
             ? <Pressable style={[styles.send, styles.inlineStop, actionBusy !== null && styles.sendDisabled]} onPress={stopCurrentTask} disabled={actionBusy !== null} accessibilityLabel={t('stopTask')}>{actionBusy === 'stop' ? <ActivityIndicator size="small" color={colors.white} /> : <Ionicons name="stop" size={18} color={colors.white} />}</Pressable>
             : <Pressable style={[styles.send, (!prompt.trim() || sending) && styles.sendDisabled]} onPress={() => void send()} disabled={!prompt.trim() || sending} accessibilityLabel={t('send')}>{sending ? <ActivityIndicator size="small" color={colors.white} /> : <Ionicons name="arrow-up" size={22} color={colors.white} />}</Pressable>}
         </View>
         <View style={styles.composerMetaRow}>
+          {runtimeSelectorVisible ? (
+            <Pressable style={styles.modeChip} onPress={() => setProviderModal(true)} accessibilityLabel={t(bobSupported ? 'providerTitle' : 'inferenceProviderTitle')}>
+              <Text style={styles.modeChipText}>{agentProvider === 'ica' ? runtimeLabel(icaEndpointKind, t) : t('providerBob')}</Text>
+              <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
+            </Pressable>
+          ) : null}
+          {icaReady && icaSelected ? (
+            <>
+              <Pressable style={styles.modeChip} onPress={() => { setModelSearch(''); setModelModal(true) }} accessibilityLabel={t('icaModels')}>
+                <Text style={styles.modeChipText}>{icaModel ? shortIcaModelId(icaModel) : t('icaModels')}</Text>
+                <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
+              </Pressable>
+              <Pressable style={styles.modeChip} onPress={() => setEffortModal(true)} accessibilityLabel={t('icaReasoning')}>
+                <Text style={styles.modeChipText}>{icaEffort}</Text>
+                <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
+              </Pressable>
+            </>
+          ) : null}
           <Pressable style={styles.modeChip} onPress={() => setModeModal(true)} accessibilityLabel={t('modeAndPermissions')}>
             <Ionicons name="sparkles-outline" size={14} color={colors.accent} />
-            <Text style={styles.modeChipText}>{modeLabel(mode, t)}</Text>
+            <Text style={styles.modeChipText}>{icaSelected ? (icaModeName(agnoMode) === 'Orchestrator' ? 'Mode' : icaModeName(agnoMode)) : (bobMode === 'agent' || bobMode === 'general_work' ? 'Mode' : modeLabel(bobMode, t))}</Text>
             <Text style={styles.permChipText}>
               {taskApproval.autoApprovalEnabled && taskApproval.allowedPermissions.length > 0
                 ? t('permStatusAuto')
@@ -455,26 +733,26 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
             </Text>
             <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
           </Pressable>
-          {selectedTools > 0 ? <Text style={styles.selectedResourcesText}>{t('selectedResources', { count: selectedTools })}</Text> : null}
         </View>
       </View>
 
       <AppModal visible={modeModal} title={t('modeAndPermissions')} onClose={() => setModeModal(false)}>
         <ScrollView showsVerticalScrollIndicator={false}>
           <Text style={styles.sectionTitle}>{t('mode')}</Text>
-          {modes.map(item => (
-            <Pressable key={item.id} style={styles.selectorRow} onPress={() => setMode(item.id)}>
+          {visibleModes.map(item => (
+            <Pressable key={item.id} style={styles.selectorRow} onPress={() => setSelectedMode(item.id)}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.selectorName}>{modeLabel(item.id, t)}</Text>
+                <Text style={styles.selectorName}>{icaSelected ? item.name : modeLabel(item.id, t)}</Text>
                 {item.description ? <Text style={styles.selectorDesc} numberOfLines={2}>{item.description}</Text> : null}
               </View>
-              {mode === item.id ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+              {selectedModeSlug === item.id ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
             </Pressable>
           ))}
           <TaskPermissionsList
-            mode={mode}
+            mode={selectedModeSlug}
             mcpEnabled={bootstrap?.settings.mcpEnabled !== false}
             subagentsEnabled={bootstrap?.settings.subagentsEnabled !== false}
+            icaRuntime={icaSelected}
             t={t}
           />
           <Pressable style={[commonStyles.primaryButton, { marginTop: 16, marginBottom: 8 }]} onPress={() => setModeModal(false)}>
@@ -483,74 +761,101 @@ export function ChatScreen({ conversation, onBack }: { conversation: Conversatio
         </ScrollView>
       </AppModal>
 
-      <AppModal visible={attachModal} title={t('attach')} onClose={closeAttachModal}>
-        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          <Pressable style={styles.actionRow} onPress={() => void attachDocuments()}><View style={styles.actionIcon}><Ionicons name="document-text-outline" size={24} color={colors.accent} /></View><Text style={styles.actionText}>{t('attachFile')}</Text><Ionicons name="chevron-forward" color={colors.textMuted} /></Pressable>
-          <Pressable style={styles.actionRow} onPress={() => void attachImage()}><View style={styles.actionIcon}><Ionicons name="images-outline" size={24} color={colors.accent} /></View><Text style={styles.actionText}>{t('attachPhoto')}</Text><Ionicons name="chevron-forward" color={colors.textMuted} /></Pressable>
+      {runtimeSelectorVisible ? (
+        <AppModal testID="remote-provider-picker" visible={providerModal} title={t(bobSupported ? 'providerTitle' : 'inferenceProviderTitle')} onClose={() => setProviderModal(false)}>
+          {bobSupported ? (
+            <Pressable style={styles.selectorRow} onPress={() => selectAgentProvider('bob')}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.selectorName}>{t('providerBob')}</Text>
+                <Text style={styles.selectorDesc}>{t('providerBobDesc')}</Text>
+              </View>
+              {agentProvider === 'bob' ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+            </Pressable>
+          ) : null}
+          {agentSupport.filter((kind): kind is InferenceRuntimeKind => kind !== 'bob').map(kind => {
+            const runtime = configuredAgentRuntimes.find(item => item.kind === kind)
+            return (
+              <Pressable key={kind} testID={`remote-provider-${kind}`} accessibilityRole="button" style={[styles.selectorRow, !runtime && styles.selectorRowDisabled]} disabled={!runtime} onPress={() => selectAgentRuntime(kind)}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.selectorName}>{runtimeLabel(kind, t)}</Text>
+                  <Text style={styles.selectorDesc}>{runtimeDescription(kind, t)}{runtime ? '' : ` · ${t('runtimeNotConfigured')}`}</Text>
+                </View>
+                {agentProvider === 'ica' && icaEndpointKind === kind ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+              </Pressable>
+            )
+          })}
+        </AppModal>
+      ) : null}
+
+      {icaReady ? (
+        <AppModal testID="remote-model-picker" visible={modelModal} title={t('icaModels')} dismissOnSwipe onClose={() => { if (!modelSaveLock.current) setModelModal(false) }}>
           <View style={styles.catalogSearch}>
             <Ionicons name="search" size={17} color={colors.textMuted} />
             <TextInput
-              value={attachSearch}
-              onChangeText={setAttachSearch}
+              value={modelSearch}
+              onChangeText={setModelSearch}
               style={styles.catalogSearchInput}
-              placeholder={t('searchCatalog')}
+              placeholder={t('searchModels')}
               placeholderTextColor={colors.textMuted}
               autoCorrect={false}
               autoCapitalize="none"
-              accessibilityLabel={t('searchCatalog')}
+              accessibilityLabel={t('searchModels')}
             />
+            {modelSearch ? <Pressable onPress={() => setModelSearch('')} hitSlop={8}><Ionicons name="close-circle" size={18} color={colors.textMuted} /></Pressable> : null}
           </View>
-          <Text style={styles.toolRule}>{project?.allowedPlugins.length ? t('projectToolsRestricted') : t('allToolsAvailable')}</Text>
-          <Text style={styles.sectionTitle}>{t('plugins')}</Text>
-          {catalog.plugins.length === 0
-            ? <Text style={styles.emptySection}>{t('noPlugins')}</Text>
-            : visiblePlugins.length > 0
-              ? visiblePlugins.map(item => <SelectorRow key={item.id} name={item.name} description={item.description} selected={pluginIds.includes(item.id)} onPress={() => togglePlugin(item.id)} />)
-              : <Text style={styles.emptySection}>{t('noPluginMatch')}</Text>}
-          <Text style={styles.sectionTitle}>{t('skills')}</Text>
-          {catalog.skills.length === 0
-            ? <Text style={styles.emptySection}>{t('noSkills')}</Text>
-            : visibleSkills.length > 0
-              ? visibleSkills.map(item => <SelectorRow key={item.slug} name={item.name} description={item.description} selected={skillSlugs.includes(item.slug)} onPress={() => toggle(item.slug, skillSlugs, setSkillSlugs)} />)
-              : <Text style={styles.emptySection}>{t('noSkillMatch')}</Text>}
-          <Text style={styles.sectionTitle}>{t('integrations')}</Text>
-          {catalog.integrations.length === 0
-            ? <Text style={styles.emptySection}>{t('noIntegrations')}</Text>
-            : visibleIntegrations.length > 0
-              ? visibleIntegrations.map(item => {
-                const skillSlug = `bob-work-${item.id}`
-                const selectable = item.connected && catalog.skills.some(skill => skill.slug === skillSlug)
-                return (
-                  <SelectorRow
-                    key={item.id}
-                    name={item.name}
-                    description={item.connected ? t('integrationConnected') : t('integrationDisconnected')}
-                    selected={selectable && skillSlugs.includes(skillSlug)}
-                    onPress={selectable ? () => toggle(skillSlug, skillSlugs, setSkillSlugs) : () => undefined}
-                  />
-                )
-              })
-              : <Text style={styles.emptySection}>{t('noIntegrationMatch')}</Text>}
-          <Text style={styles.sectionTitle}>{t('mcpAndApis')}</Text>
-          {catalog.mcpServers.length === 0
-            ? <Text style={styles.emptySection}>{t('noMcpAndApis')}</Text>
-            : visibleMcpServers.length > 0
-              ? visibleMcpServers.map(item => <SelectorRow key={item.name} name={item.name} description={`${item.transport.toUpperCase()} · ${item.status || t('enabled')}`} selected={mcpNames.includes(item.name)} onPress={() => toggle(item.name, mcpNames, setMcpNames)} />)
-              : <Text style={styles.emptySection}>{t('noIntegrationMatch')}</Text>}
-          <Text style={styles.sectionTitle}>{t('databases')}</Text>
-          {catalog.dbConnections.length === 0
-            ? <Text style={styles.emptySection}>{t('noDatabases')}</Text>
-            : visibleDbConnections.length > 0
-              ? visibleDbConnections.map(item => <SelectorRow key={item.id} name={item.name} description={item.engine.toUpperCase()} selected={dbNames.includes(item.name)} onPress={() => toggle(item.name, dbNames, setDbNames)} />)
-              : <Text style={styles.emptySection}>{t('noIntegrationMatch')}</Text>}
-          <Pressable style={[commonStyles.primaryButton, { marginTop: 18 }]} onPress={closeAttachModal}><Text style={commonStyles.primaryButtonText}>{t('done')}</Text></Pressable>
-        </ScrollView>
-      </AppModal>
+          <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {icaModels.length === 0 ? <Text style={styles.emptySection}>{t('icaNoModels')}</Text> : filteredIcaModels.length === 0 ? <Text style={styles.emptySection}>{t('noModelMatch')}</Text> : filteredIcaModels.map(item => (
+              <Pressable key={item} testID={`remote-model-option-${item}`} accessibilityRole="radio" accessibilityState={{ checked: item === icaModel, disabled: modelSaving || bobWorking }} disabled={modelSaving || bobWorking} style={styles.selectorRow} onPress={() => {
+                if (modelSaveLock.current || bobWorking) return
+                modelSaveLock.current = true; setModelSaving(true)
+                void persistAgentRuntime({ icaDefaultModel: item }).then(saved => { if (saved) setModelModal(false) }).finally(() => { modelSaveLock.current = false; if (mounted.current) setModelSaving(false) })
+              }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.selectorName}>{shortIcaModelId(item)}</Text>
+                  <Text style={styles.selectorDesc}>{item}</Text>
+                </View>
+                {item === icaModel ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </AppModal>
+      ) : null}
+
+      {icaReady ? (
+        <AppModal visible={effortModal} title={t('icaReasoning')} onClose={() => setEffortModal(false)}>
+          {(['low', 'medium', 'high'] as const).map(item => (
+            <Pressable key={item} style={styles.selectorRow} onPress={() => {
+              icaLocalOverrideRef.current = true
+              setIcaEffort(item)
+              void persistAgentRuntime({ icaReasoningEffort: item })
+              setEffortModal(false)
+            }}>
+              <Text style={[styles.selectorName, { flex: 1 }]}>{item}</Text>
+              {item === icaEffort ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+            </Pressable>
+          ))}
+        </AppModal>
+      ) : null}
+
+      <PromptAddMenu
+        onBeforeOpen={() => promptEditorRef.current?.blur()}
+        visible={attachModal}
+        capabilities={capabilityOptions}
+        t={t}
+        onClose={() => setAttachModal(false)}
+        onAddFile={() => void attachDocuments()}
+        onAddPhoto={() => void attachImage()}
+        onCamera={() => void captureImage()}
+        onInsertCapability={option => promptEditorRef.current?.insertCapability(option)}
+      />
     </KeyboardAvoidingView>
   )
 }
 
 function StreamingResponseBubble({ text }: { text: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   return (
     <View style={[styles.messageRow, styles.streamingMessage]} accessibilityLiveRegion="polite">
       <View style={styles.avatar}><Image source={require('../../assets/bob-avatar.png')} style={styles.avatarImage} resizeMode="contain" /></View>
@@ -563,6 +868,9 @@ function StreamingResponseBubble({ text }: { text: string }) {
 }
 
 function ApprovalCard({ approval, busy, onDecision }: { approval: Approval; busy: boolean; onDecision: (decision: 'approved' | 'denied', duration?: 'once' | 'task' | 'always') => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { t } = useContext(AppContext)
   return (
     <View style={styles.approvalCard}>
@@ -579,7 +887,10 @@ function ApprovalCard({ approval, busy, onDecision }: { approval: Approval; busy
   )
 }
 
-function MessageBubble({ message, onEdit }: { message: Message; onEdit?: () => void }) {
+function MessageBubble({ message, capabilities, onEdit, onRestore }: { message: Message; capabilities: PromptCapabilityOption[]; onEdit?: () => void; onRestore?: () => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { language, t } = useContext(AppContext)
   const user = message.author === 'user'
   const attachments = Array.isArray(message.attachments) ? message.attachments : []
@@ -593,7 +904,7 @@ function MessageBubble({ message, onEdit }: { message: Message; onEdit?: () => v
           {timestamp ? <Text style={[styles.time, user && styles.userTime]}>{timestamp}</Text> : null}
         </View>
         {user
-          ? <Text selectable style={styles.userPlainText}>{message.content}</Text>
+          ? <PromptRichText value={message.content} capabilities={capabilities} textColor={colors.white} />
           : <MessageMarkdown value={message.content} />}
         {!user ? mapSpecsFromToolsUsed(message.toolsUsed).map((spec, index) => <ConversationMapCard key={`${spec.title}-${index}`} spec={spec} />) : null}
         {!user && message.artifacts?.length ? <ArtifactResources artifacts={message.artifacts} /> : null}
@@ -603,6 +914,7 @@ function MessageBubble({ message, onEdit }: { message: Message; onEdit?: () => v
           return <View key={`${message.id}-attachment-${index}`} style={styles.messageAttachment}><Ionicons name={value.type === 'image' ? 'image-outline' : 'document-outline'} size={13} color={user ? colors.white : colors.accent} /><Text style={[styles.messageAttachmentText, user && styles.userAttachmentText]} numberOfLines={1}>{value.name ?? t('attachment')}</Text></View>
         })}</View>}
         <View style={[styles.messageActions, user && styles.userMessageActions]}>
+          {onRestore && <Pressable testID="remote-message-restore" style={styles.messageAction} onPress={onRestore}><Ionicons name="arrow-undo-outline" size={13} color={user ? colors.white : colors.textMuted} /><Text style={[styles.messageActionText, user && styles.userMessageActionText]}>{bobFeatureCopy(language).toMessage}</Text></Pressable>}
           {onEdit && <Pressable style={styles.messageAction} onPress={onEdit}><Ionicons name="create-outline" size={13} color={user ? colors.white : colors.textMuted} /><Text style={[styles.messageActionText, user && styles.userMessageActionText]}>{t('editPrompt')}</Text></Pressable>}
           <Pressable style={styles.messageAction} onPress={() => void Clipboard.setStringAsync(message.content).then(() => Alert.alert(t('copied')))}><Ionicons name="copy-outline" size={13} color={user ? colors.white : colors.textMuted} /><Text style={[styles.messageActionText, user && styles.userMessageActionText]}>{t('copyMarkdown')}</Text></Pressable>
           {!user && <Pressable style={styles.messageAction} onPress={() => void Share.share({ message: message.content })}><Ionicons name="share-outline" size={13} color={colors.textMuted} /><Text style={styles.messageActionText}>{t('shareResponse')}</Text></Pressable>}
@@ -613,6 +925,9 @@ function MessageBubble({ message, onEdit }: { message: Message; onEdit?: () => v
 }
 
 function FileChanges({ changes }: { changes: FileChange[] }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { t } = useContext(AppContext)
   const presentation = {
     created: { label: t('fileCreated'), icon: 'add-circle-outline' as const, color: colors.success },
@@ -634,11 +949,15 @@ function FileChanges({ changes }: { changes: FileChange[] }) {
 }
 
 export function MessageMarkdown({ value }: { value: string }) {
+  const { colors, commonStyles, scheme } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+  const bobMarkdownRenderer = useMemo(() => new BobMarkdownRenderer(colors), [colors])
+
   const textColor = colors.text
   const elements = useMarkdown(normalizeAssistantMarkdown(value), {
     renderer: bobMarkdownRenderer,
-    colorScheme: 'dark',
-    theme: { colors: { text: textColor, link: '#8FB0FF', code: textColor, border: colors.border } },
+    colorScheme: scheme,
+    theme: { colors: { text: textColor, link: colors.accent, code: textColor, border: colors.border } },
     styles: {
       // Align with Bob Desktop ui-specification type scale (15px body).
       text: { color: textColor, fontSize: 15, lineHeight: 22 },
@@ -652,8 +971,8 @@ export function MessageMarkdown({ value }: { value: string }) {
       list: { marginVertical: 4 },
       li: { color: textColor, fontSize: 15, lineHeight: 22 },
       blockquote: { borderLeftWidth: 3, borderLeftColor: colors.accent, paddingLeft: 10, marginVertical: 6, opacity: .92 },
-      codespan: { color: textColor, backgroundColor: '#0B1220', fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13 },
-      code: { backgroundColor: '#080C14', borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 10, marginVertical: 7 },
+      codespan: { color: textColor, backgroundColor: colors.code, fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 13 },
+      code: { backgroundColor: colors.code, borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: 10, marginVertical: 7 },
       table: { borderWidth: 1, borderColor: colors.border, borderRadius: 8, marginVertical: 8 },
       tableRow: { borderBottomWidth: 1, borderBottomColor: colors.border },
       tableCell: { paddingHorizontal: 8, paddingVertical: 7, minWidth: 88 },
@@ -664,7 +983,10 @@ export function MessageMarkdown({ value }: { value: string }) {
 }
 
 class BobMarkdownRenderer extends Renderer {
+  constructor(private colors: ThemeColors) { super() }
+  private get styles() { return themedStyles(this.colors) }
   override code(text: string, _language?: string, containerStyle?: ViewStyle, textStyle?: TextStyle): ReactNode {
+    const { colors, styles } = this
     return (
       <View key={this.getKey()} style={styles.markdownCodeFrame}>
         <Pressable
@@ -688,6 +1010,7 @@ class BobMarkdownRenderer extends Renderer {
   }
 
   override table(header: ReactNode[][], rows: ReactNode[][][]): ReactNode {
+    const { styles } = this
     const columnCount = Math.max(header.length, ...rows.map(row => row.length), 1)
     const regularCellWidth = columnCount <= 2 ? 180 : 150
     const renderRow = (cells: ReactNode[][], headerRow: boolean, rowIndex: number) => (
@@ -728,9 +1051,12 @@ class BobMarkdownRenderer extends Renderer {
   }
 }
 
-const bobMarkdownRenderer = new BobMarkdownRenderer()
+
 
 function ArtifactResources({ artifacts }: { artifacts: RemoteArtifact[] }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, t } = useContext(AppContext)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [expandedArtifact, setExpandedArtifact] = useState<RemoteArtifact | null>(null)
@@ -789,6 +1115,9 @@ function isHtmlArtifact(artifact: RemoteArtifact) {
 }
 
 function InlineArtifact({ artifact }: { artifact: RemoteArtifact }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api } = useContext(AppContext)
   const [content, setContent] = useState<string | null>(null)
   const [imageAspectRatio, setImageAspectRatio] = useState<number | null>(null)
@@ -821,6 +1150,9 @@ function InlineArtifact({ artifact }: { artifact: RemoteArtifact }) {
 }
 
 function VisualizationPreviewModal({ artifact, onClose }: { artifact: RemoteArtifact | null; onClose: () => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, t } = useContext(AppContext)
   const { height: windowHeight } = useWindowDimensions()
   const [content, setContent] = useState<string | null>(null)
@@ -841,6 +1173,9 @@ function VisualizationPreviewModal({ artifact, onClose }: { artifact: RemoteArti
 }
 
 function TypingDots({ accessibilityLabel }: { accessibilityLabel: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const values = useRef([0, 1, 2].map(() => new Animated.Value(0))).current
 
   useEffect(() => {
@@ -878,11 +1213,12 @@ function formatBytes(value: number) {
   return `${(value / (1024 * 1024)).toFixed(1)} Mo`
 }
 
-function SelectorRow({ name, description, selected, onPress }: { name: string; description?: string | null; selected: boolean; onPress: () => void }) {
-  return <Pressable style={styles.selectorRow} onPress={onPress}><View style={{ flex: 1 }}><Text style={styles.selectorName}>{name}</Text>{description ? <Text style={styles.selectorDesc} numberOfLines={2}>{description}</Text> : null}</View><Ionicons name={selected ? 'checkbox' : 'square-outline'} size={22} color={selected ? colors.accent : colors.textMuted} /></Pressable>
+function shortIcaModelId(id: string): string {
+  const parts = id.split(/[/:]+/).filter(Boolean)
+  return parts[parts.length - 1] || id
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   messages: { flex: 1 }, messagesContent: { flexGrow: 1, justifyContent: 'flex-end', paddingHorizontal: 12, paddingVertical: 18 }, messageRow: { width: '100%', flexDirection: 'row', alignItems: 'flex-start', gap: 8 }, userMessageRow: { justifyContent: 'flex-end' }, streamingMessage: { marginTop: 9 }, avatar: { width: 30, height: 30, borderRadius: 10, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }, avatarImage: { width: 29, height: 29 },
   bubble: { maxWidth: '88%', borderRadius: 18, paddingHorizontal: 13, paddingVertical: 10 }, userBubble: { backgroundColor: '#386FDA', borderBottomRightRadius: 6 }, assistantBubble: { flex: 1, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderTopLeftRadius: 6 }, messageHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 5 }, author: { color: colors.accent, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .5 }, userAuthor: { color: '#E0EAFF' }, time: { color: colors.textMuted, fontSize: 9, opacity: .8 }, userTime: { color: '#E0EAFF' }, userPlainText: { color: colors.white, fontSize: 15, lineHeight: 22 }, markdown: { width: '100%', overflow: 'hidden' },
   markdownCodeFrame: { position: 'relative', width: '100%', marginVertical: 7 }, markdownCodeCopy: { position: 'absolute', top: 8, right: 8, zIndex: 2, width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, markdownCodeScroll: { width: '100%', maxWidth: '100%' }, markdownCodeScrollContent: { minWidth: '100%', paddingTop: 4 },
@@ -892,13 +1228,13 @@ const styles = StyleSheet.create({
   artifacts: { gap: 8, marginTop: 8 }, artifactsTitle: { color: colors.textMuted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .5 }, artifactCard: { overflow: 'hidden', borderWidth: 1, borderColor: colors.border, borderRadius: 13, backgroundColor: colors.background }, artifactPreview: { width: '100%', height: 260, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.white, borderBottomWidth: 1, borderBottomColor: colors.border }, artifactImage: { width: '100%', height: '100%' }, artifactWebView: { width: '100%', height: '100%', backgroundColor: colors.white }, visualizationModalContent: { overflow: 'hidden', borderRadius: 12, backgroundColor: colors.white }, visualizationModalWebView: { flex: 1, backgroundColor: colors.white }, artifactInfo: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, paddingTop: 10 }, artifactIcon: { width: 34, height: 34, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft }, artifactTextGroup: { flex: 1, minWidth: 0 }, artifactName: { color: colors.text, fontSize: 12, lineHeight: 16, fontWeight: '800' }, artifactMeta: { color: colors.textMuted, fontSize: 9, marginTop: 2 }, artifactAction: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, margin: 9, borderRadius: 10, backgroundColor: colors.surfaceRaised }, artifactActionText: { flexShrink: 1, color: colors.accent, fontSize: 11, fontWeight: '800' },
   fileChanges: { gap: 6, marginTop: 9, padding: 9, borderRadius: 11, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }, fileChangesTitle: { color: colors.textMuted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .5 }, fileChange: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 8, borderRadius: 8, backgroundColor: colors.surfaceRaised }, fileChangePath: { flex: 1, minWidth: 0, color: colors.text, fontSize: 11, fontWeight: '700' }, fileChangeStatus: { flexShrink: 0, fontSize: 10, fontWeight: '900' },
   typingDots: { alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 5, marginHorizontal: 12, marginVertical: 8, paddingHorizontal: 14, paddingVertical: 11, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }, typingDot: { width: 7, height: 7, borderRadius: 99, backgroundColor: colors.textMuted }, toolRule: { color: colors.textMuted, fontSize: 12, lineHeight: 18, marginBottom: 7 },
-  approvalCard: { borderTopWidth: 1, borderTopColor: '#5C471A', backgroundColor: '#211B0F', padding: 12, gap: 9 }, approvalHeader: { flexDirection: 'row', alignItems: 'center', gap: 9 }, approvalTitle: { color: colors.text, fontSize: 12, fontWeight: '900' }, approvalRisk: { color: colors.warning, fontSize: 9, marginTop: 2 }, approvalDescription: { color: colors.text, fontSize: 12, lineHeight: 17 }, approvalCommand: { color: colors.textMuted, fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 9, lineHeight: 13, padding: 8, borderRadius: 8, backgroundColor: colors.background }, approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 }, approvalButton: { minHeight: 35, minWidth: '46%', flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 9, borderRadius: 9, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, denyButton: { borderColor: '#713343', backgroundColor: '#321824' }, allowButton: { borderColor: colors.accent, backgroundColor: colors.accentSoft }, denyText: { color: colors.danger, fontSize: 10, fontWeight: '900', textAlign: 'center' }, allowText: { color: colors.accent, fontSize: 10, fontWeight: '900', textAlign: 'center' },
+  approvalCard: { borderTopWidth: 1, borderTopColor: '#5C471A', backgroundColor: colors.surfaceRaised, padding: 12, gap: 9 }, approvalHeader: { flexDirection: 'row', alignItems: 'center', gap: 9 }, approvalTitle: { color: colors.text, fontSize: 12, fontWeight: '900' }, approvalRisk: { color: colors.warning, fontSize: 9, marginTop: 2 }, approvalDescription: { color: colors.text, fontSize: 12, lineHeight: 17 }, approvalCommand: { color: colors.textMuted, fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 9, lineHeight: 13, padding: 8, borderRadius: 8, backgroundColor: colors.background }, approvalActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 }, approvalButton: { minHeight: 35, minWidth: '46%', flexGrow: 1, flexShrink: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 9, borderRadius: 9, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, denyButton: { borderColor: '#713343', backgroundColor: colors.surfaceRaised }, allowButton: { borderColor: colors.accent, backgroundColor: colors.accentSoft }, denyText: { color: colors.danger, fontSize: 10, fontWeight: '900', textAlign: 'center' }, allowText: { color: colors.accent, fontSize: 10, fontWeight: '900', textAlign: 'center' },
   composer: { borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: 12, paddingTop: 9, paddingBottom: Platform.OS === 'ios' ? 10 : 9 }, attachmentScroller: { height: 38, flexGrow: 0, flexShrink: 0 }, attachments: { height: 38, alignItems: 'flex-start', gap: 7, paddingBottom: 8 }, attachment: { maxWidth: 210, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, backgroundColor: colors.surfaceRaised }, attachmentName: { maxWidth: 145, color: colors.text, fontSize: 11 },
   queuePanel: { maxHeight: 125, gap: 4, marginBottom: 8, padding: 8, borderRadius: 11, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }, queueHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 }, queueTitle: { flex: 1, color: colors.text, fontSize: 10, fontWeight: '900' }, queueClear: { color: colors.accent, fontSize: 9, fontWeight: '800' }, queueItem: { minHeight: 25, flexDirection: 'row', alignItems: 'center', gap: 5 }, queuePrompt: { flex: 1, minWidth: 0, color: colors.textMuted, fontSize: 10 },
   taskActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginBottom: 7 }, taskAction: { minHeight: 34, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 10, borderRadius: 10, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, taskActionText: { flexShrink: 1, color: colors.accent, fontSize: 10, lineHeight: 13, fontWeight: '800', textAlign: 'center' }, composerBanner: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 7, paddingHorizontal: 9, borderRadius: 9, backgroundColor: colors.accentSoft }, composerBannerText: { flex: 1, color: colors.accent, fontSize: 10, fontWeight: '800' },
-  promptRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 }, plus: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised }, plusBadge: { position: 'absolute', top: -4, right: -4, minWidth: 17, height: 17, paddingHorizontal: 4, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, plusBadgeText: { color: colors.white, fontSize: 9, fontWeight: '900' }, prompt: { flex: 1, minWidth: 0, minHeight: 40, color: colors.text, backgroundColor: colors.surfaceRaised, borderRadius: 13, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 9, fontSize: 14 }, send: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, inlineStop: { backgroundColor: colors.danger }, sendDisabled: { opacity: .42 },
-  composerMetaRow: { minHeight: 31, flexDirection: 'row', alignItems: 'center', gap: 7, paddingTop: 6 }, modeChip: { minHeight: 27, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }, modeChipText: { color: colors.text, fontSize: 10, fontWeight: '800' }, permChipText: { color: colors.textMuted, fontSize: 9, fontWeight: '700' }, selectedResourcesText: { flex: 1, color: colors.textMuted, fontSize: 9, textAlign: 'right' },
+  promptRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 }, plus: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised }, prompt: { flex: 1, minWidth: 0, minHeight: 40, overflow: 'hidden', backgroundColor: colors.surfaceRaised, borderRadius: 13 }, send: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, inlineStop: { backgroundColor: colors.danger }, sendDisabled: { opacity: .42 },
+  composerMetaRow: { minHeight: 31, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7, paddingTop: 6 }, modeChip: { minHeight: 27, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background }, modeChipText: { color: colors.text, fontSize: 10, fontWeight: '800' }, permChipText: { color: colors.textMuted, fontSize: 9, fontWeight: '700' }, selectedResourcesText: { flexGrow: 1, color: colors.textMuted, fontSize: 9, textAlign: 'right' },
   actionRow: { minHeight: 64, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: colors.border }, actionIcon: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft }, actionText: { flex: 1, color: colors.text, fontWeight: '700' },
-  selectorRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 9 }, selectorName: { color: colors.text, fontSize: 14, fontWeight: '700' }, selectorDesc: { color: colors.textMuted, fontSize: 11, lineHeight: 16, marginTop: 3 }, sectionTitle: { color: colors.textMuted, fontSize: 11, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .8, marginTop: 12, marginBottom: 3 },
+  selectorRow: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, borderBottomWidth: 1, borderBottomColor: colors.border, paddingVertical: 9 }, selectorRowDisabled: { opacity: 0.45 }, selectorName: { color: colors.text, fontSize: 14, fontWeight: '700' }, selectorDesc: { color: colors.textMuted, fontSize: 11, lineHeight: 16, marginTop: 3 }, sectionTitle: { color: colors.textMuted, fontSize: 11, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .8, marginTop: 12, marginBottom: 3 },
   catalogSearch: { minHeight: 42, marginTop: 14, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised }, catalogSearchInput: { flex: 1, minWidth: 0, color: colors.text, fontSize: 14, paddingVertical: 8 }, emptySection: { color: colors.textMuted, fontSize: 12, lineHeight: 18, paddingVertical: 8 },
 })

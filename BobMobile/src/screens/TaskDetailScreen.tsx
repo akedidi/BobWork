@@ -3,13 +3,16 @@ import React, { useCallback, useContext, useEffect, useMemo, useState } from 're
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { TopBar } from '../components/TopBar'
 import { AppContext } from '../context/AppContext'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { BobTask, Conversation, TaskDetail } from '../types'
 import { eventTitleLabel, modeLabel, taskStateLabel } from '../labels'
 import { formatDateTime } from '../i18n'
 import { MessageMarkdown } from './ChatScreen'
 
 export function TaskDetailScreen({ task, onBack, onOpenConversation }: { task: BobTask; onBack: () => void; onOpenConversation: (conversation: Conversation) => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, history, refreshHistory, language, t } = useContext(AppContext)
   const [detail, setDetail] = useState<TaskDetail | null>(null)
   const [busy, setBusy] = useState(false)
@@ -41,6 +44,12 @@ export function TaskDetailScreen({ task, onBack, onOpenConversation }: { task: B
   </View>
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) { return <View style={styles.section}><Text style={styles.sectionTitle}>{title}</Text>{children}</View> }
-function Metric({ label, value }: { label: string; value: string }) { return <View style={styles.metric}><Text style={styles.date}>{label}</Text><Text style={styles.metricValue}>{value}</Text></View> }
-const styles = StyleSheet.create({ content: { padding: 16, paddingBottom: 40 }, objective: { color: colors.text, fontSize: 19, lineHeight: 26, fontWeight: '800' }, metrics: { flexDirection: 'row', gap: 10, marginTop: 14 }, metric: { flex: 1, padding: 12, borderRadius: 12, backgroundColor: colors.surfaceRaised }, metricValue: { color: colors.text, fontWeight: '800', marginTop: 4 }, section: { marginTop: 14, padding: 14, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }, sectionTitle: { color: colors.text, fontWeight: '800', marginBottom: 9 }, body: { color: colors.text, fontSize: 13, lineHeight: 19 }, date: { color: colors.textMuted, fontSize: 11, lineHeight: 16 }, row: { flexDirection: 'row', gap: 9, marginBottom: 10 }, dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent, marginTop: 6 }, actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 16 }, button: { flexDirection: 'row', gap: 7, alignItems: 'center', padding: 12, borderRadius: 12, backgroundColor: colors.accentSoft }, buttonText: { color: colors.accent, fontWeight: '800' } })
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+ return <View style={styles.section}><Text style={styles.sectionTitle}>{title}</Text>{children}</View> }
+function Metric({ label, value }: { label: string; value: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+ return <View style={styles.metric}><Text style={styles.date}>{label}</Text><Text style={styles.metricValue}>{value}</Text></View> }
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({ content: { padding: 16, paddingBottom: 40 }, objective: { color: colors.text, fontSize: 19, lineHeight: 26, fontWeight: '800' }, metrics: { flexDirection: 'row', gap: 10, marginTop: 14 }, metric: { flex: 1, padding: 12, borderRadius: 12, backgroundColor: colors.surfaceRaised }, metricValue: { color: colors.text, fontWeight: '800', marginTop: 4 }, section: { marginTop: 14, padding: 14, borderRadius: 14, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border }, sectionTitle: { color: colors.text, fontWeight: '800', marginBottom: 9 }, body: { color: colors.text, fontSize: 13, lineHeight: 19 }, date: { color: colors.textMuted, fontSize: 11, lineHeight: 16 }, row: { flexDirection: 'row', gap: 9, marginBottom: 10 }, dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent, marginTop: 6 }, actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 16 }, button: { flexDirection: 'row', gap: 7, alignItems: 'center', padding: 12, borderRadius: 12, backgroundColor: colors.accentSoft }, buttonText: { color: colors.accent, fontWeight: '800' } })

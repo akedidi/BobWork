@@ -3,10 +3,11 @@
  * Canonical display rule for Bob Desktop and Bob Mobile.
  */
 export function normalizeAssistantMarkdown(markdown: string): string {
+  const normalizedMarkdown = unwrapMarkdownTableFences(markdown.replace(/\r\n?/g, '\n'))
   const expandedLines: string[] = []
   let fence: { character: string; length: number } | null = null
 
-  for (const originalLine of markdown.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const originalLine of normalizedMarkdown.split('\n')) {
     const marker = originalLine.match(/^\s{0,3}(`{3,}|~{3,})/)
     const markerText = marker?.[1]
     if (fence) {
@@ -156,4 +157,53 @@ export function normalizeAssistantMarkdown(markdown: string): string {
   }
 
   return lines.join('\n')
+}
+
+/**
+ * Models sometimes wrap a finished Markdown report in a `markdown` fence.
+ * A GFM renderer then treats its tables as source code. Unwrap only fences
+ * containing a complete table delimiter so ordinary Markdown examples remain
+ * literal code samples.
+ */
+function unwrapMarkdownTableFences(markdown: string): string {
+  const lines = markdown.split('\n')
+  const output: string[] = []
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const opening = (lines[index] ?? '').match(/^\s{0,3}(`{3,}|~{3,})\s*(?:markdown|md)\s*$/i)
+    if (!opening) {
+      output.push(lines[index] ?? '')
+      continue
+    }
+
+    const marker = opening[1] ?? ''
+    let closingIndex = -1
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      const closing = (lines[cursor] ?? '').match(/^\s{0,3}(`{3,}|~{3,})\s*$/)
+      const closingMarker = closing?.[1]
+      if (closingMarker && closingMarker[0] === marker[0] && closingMarker.length >= marker.length) {
+        closingIndex = cursor
+        break
+      }
+    }
+    if (closingIndex < 0) {
+      output.push(lines[index] ?? '')
+      continue
+    }
+
+    const body = lines.slice(index + 1, closingIndex)
+    const containsCompleteTable = body.some(line => {
+      const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+      return cells.length >= 2 && cells.every(cell => /^:?-{3,}:?$/.test(cell))
+    })
+    if (!containsCompleteTable) {
+      output.push(lines[index] ?? '')
+      continue
+    }
+
+    output.push(...body)
+    index = closingIndex
+  }
+
+  return output.join('\n')
 }

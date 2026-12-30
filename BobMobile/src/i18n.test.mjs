@@ -48,7 +48,7 @@ test('native permission labels contain the same keys in all three languages', ()
     assert.ok(keys.every(key => values[key].trim()))
   }
   for (const language of languages) {
-    const native = fs.readFileSync(path.join(root, 'ios', 'BobMobile', `${language}.lproj`, 'InfoPlist.strings'), 'utf8')
-    for (const key of keys) assert.match(native, new RegExp(`"${key}"\\s*=`), `${language}.${key}`)
+    const native = fs.readFileSync(path.join(root, 'ios', 'BobMobile', 'Supporting', `${language}.lproj`, 'InfoPlist.strings'), 'utf8')
+    for (const key of keys) assert.match(native, new RegExp(`"?${key}"?\\s*=`), `${language}.${key}`)
   }
 })

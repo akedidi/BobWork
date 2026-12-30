@@ -147,15 +147,17 @@ interface ThreeRenderer {
 interface RendererLoaders {
   echarts: () => Promise<EChartsModule>;
   echartsGl: () => Promise<unknown>;
-  plotly: () => Promise<PlotlyModule>;
+  plotly: (kind: VisualizationKind) => Promise<PlotlyModule>;
   three: () => Promise<ThreeModule>;
 }
 
 const defaultLoaders: RendererLoaders = {
   echarts: async () => (await import("echarts")) as unknown as EChartsModule,
   echartsGl: async () => import("echarts-gl"),
-  plotly: async () => {
-    const module = await import("plotly.js-dist-min");
+  plotly: async (kind) => {
+    const module = kind === "scientific3d"
+      ? await import("plotly.js-gl3d-dist-min")
+      : await import("plotly.js-basic-dist-min");
     return ("default" in module ? module.default : module) as unknown as PlotlyModule;
   },
   three: async () => (await import("three")) as unknown as ThreeModule,
@@ -275,7 +277,7 @@ export class SharedRenderingRuntime {
     container: HTMLElement,
     spec: VisualizationSpec,
   ): Promise<RenderingHandle> {
-    const plotly = await this.loaders.plotly();
+    const plotly = await this.loaders.plotly(spec.kind);
     this.loaded.add("plotly");
     await plotly.newPlot(
       container,

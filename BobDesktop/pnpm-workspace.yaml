@@ -1,6 +1,10 @@
 packages:
   - apps/*
   - packages/*
+allowBuilds:
+  edgedriver: true
+  esbuild: true
+  geckodriver: true
 auditConfig:
   ignoreCves:
     - CVE-2026-56876

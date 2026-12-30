@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useT } from '../../i18n'
 
 export interface SubagentActivity {
   eventType: string
@@ -115,7 +116,7 @@ function latestThinkingLine(text: string): string {
 
 function eventThinkingChunk(event: SubagentActivity): string | undefined {
   const type = event.eventType.toLowerCase()
-  if (type === 'analysis' || type === 'step') return event.content?.trim() || undefined
+  if (type === 'analysis' || type === 'step' || type === 'thought') return event.content?.trim() || undefined
   if (event.toolName?.toLowerCase() === 'spawn_subagent') {
     return extractTaskResult(event.content)
   }
@@ -138,6 +139,10 @@ function eventName(event: SubagentActivity): string | undefined {
     || fromPayload
   if (!raw) return undefined
   return raw.length > 88 ? `${raw.slice(0, 85)}…` : raw
+}
+
+function isAgnoEvent(event: SubagentActivity): boolean {
+  return findString(event.payload, ['runtime'])?.toLocaleLowerCase() === 'agno'
 }
 
 /** Reduces start/progress/end protocol events into one live row per sub-agent. */
@@ -192,6 +197,21 @@ export function deriveSubagentStatuses(events: SubagentActivity[]): SubagentStat
     let index = findIndex(name, explicitId)
 
     const state = eventState(event)
+    // Agno currently assigns one transient id when a team member starts
+    // (`agno-task-*`) and another when that same invocation finishes
+    // (`agno-*`). Reconcile the terminal event with the latest live row of
+    // the same named member. Keeping the lookup limited to terminal Agno
+    // events preserves distinct rows when the same role runs again later.
+    if ((index === undefined || index < 0) && isAgnoEvent(event) && state !== 'running') {
+      const normalizedName = name.toLocaleLowerCase()
+      for (let candidate = statuses.length - 1; candidate >= 0; candidate -= 1) {
+        const item = statuses[candidate]
+        if (item.state === 'running' && item.name.toLocaleLowerCase() === normalizedName) {
+          index = candidate
+          break
+        }
+      }
+    }
     if (index === undefined || index < 0) {
       index = statuses.length
       remember(key, index)
@@ -216,14 +236,15 @@ export function deriveSubagentStatuses(events: SubagentActivity[]): SubagentStat
   return statuses
 }
 
-function stateLabel(state: SubagentState): string {
-  if (state === 'completed') return 'Terminé'
-  if (state === 'failed') return 'Échec'
-  if (state === 'cancelled') return 'Arrêté'
-  return 'En cours'
+function stateLabel(state: SubagentState, t: (key: any, params?: Record<string, string | number>) => string): string {
+  if (state === 'completed') return t('chat.subagentCompleted')
+  if (state === 'failed') return t('chat.subagentFailed')
+  if (state === 'cancelled') return t('chat.subagentCancelled')
+  return t('chat.subagentRunning')
 }
 
 export function SubagentStatusPanel({ events }: { events: SubagentActivity[] }) {
+  const t = useT()
   const [collapsed, setCollapsed] = useState(false)
   const items = useMemo(() => deriveSubagentStatuses(events), [events])
   const runningCount = items.filter(item => item.state === 'running').length
@@ -231,11 +252,15 @@ export function SubagentStatusPanel({ events }: { events: SubagentActivity[] }) 
   if (!items.length) return null
 
   const title = runningCount > 0
-    ? `${runningCount} sous-agent${runningCount > 1 ? 's' : ''} en cours`
-    : `${items.length} sous-agent${items.length > 1 ? 's' : ''}`
+    ? (runningCount === 1
+      ? t('chat.subagentsRunningOne')
+      : t('chat.subagentsRunningOther', { count: runningCount }))
+    : (items.length === 1
+      ? t('chat.subagentsCountOne')
+      : t('chat.subagentsCountOther', { count: items.length }))
 
   return (
-    <section className="subagent-status-panel" aria-label="Sous-agents de la tâche principale">
+    <section className="subagent-status-panel" aria-label={t('chat.subagentsPanelAria')}>
       <button
         type="button"
         className="subagent-status-header"
@@ -254,7 +279,7 @@ export function SubagentStatusPanel({ events }: { events: SubagentActivity[] }) 
               <li key={item.id} className={`subagent-status-row ${item.state}${thinkingLine ? ' has-thinking' : ''}`}>
                 <span className="subagent-status-icon" aria-hidden="true" />
                 <span className="subagent-status-name" title={item.name}>{item.name}</span>
-                <small>{stateLabel(item.state)}</small>
+                <small>{stateLabel(item.state, t)}</small>
                 {thinkingLine ? (
                   <span className="subagent-status-thinking" title={item.thinking}>{thinkingLine}</span>
                 ) : null}

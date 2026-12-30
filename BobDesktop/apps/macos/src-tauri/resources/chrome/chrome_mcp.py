@@ -8,12 +8,14 @@ executed inside Bob Work (Unix bridge) so Automation TCC attaches to Bob Work.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -55,8 +57,11 @@ TOOLS = [
     },
     {
         "name": "chrome_list_tabs",
+        "title": "Onglets Chrome",
         "description": "List visible Chrome tabs. Use only when the user explicitly asks to inspect or control Chrome.",
         "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False},
+        "_meta": {"ui": {"resourceUri": "ui://bob-work/chrome-tabs.html"}},
     },
     {
         "name": "chrome_activate_tab",
@@ -89,22 +94,55 @@ TOOLS = [
         },
     },
     {
+        "name": "chrome_capture_page",
+        "description": (
+            "Capture the active page from the user's existing authenticated Chrome session. "
+            "Returns the rendered page text and outline plus local screenshot segments covering "
+            "the full scrollable page when Chrome allows JavaScript from Apple Events. Falls back "
+            "to Chrome accessibility content and a visible-window screenshot when that optional "
+            "Chrome setting is disabled. Use for signed-in pages and JavaScript applications that "
+            "web_fetch cannot read."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "include_screenshots": {
+                    "type": "boolean",
+                    "description": "Capture local screenshots. Defaults to true.",
+                },
+                "max_segments": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "description": "Maximum full-page screenshot segments. Defaults to 12.",
+                },
+            },
+        },
+    },
+    {
         "name": "web_fetch",
-        "description": "Fetch an HTTP(S) page, API or documentation in the background and return its content. Does not open Chrome or any visible window. Preferred for research and source comparison.",
+        "description": "Fetch an HTTP(S) page, API or documentation in the background and return its content. Does not open Chrome or any visible window. Set use_chrome_session only when the user explicitly asks to read a page from their signed-in Chrome session.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "url": {"type": "string"},
+                "use_chrome_session": {
+                    "type": "boolean",
+                    "description": "Use matching cookies from the local Chrome profile for this URL. Defaults to false.",
+                },
             },
             "required": ["url"],
         },
     },
     {
         "name": "browser_snapshot",
-        "description": "Compatibility alias for background web_fetch. Fetches title, headings and text without opening Chrome or another visible window.",
+        "description": "Compatibility alias for background web_fetch. Fetches title, headings and text without opening Chrome or another visible window. Can use matching Chrome cookies only when use_chrome_session is explicitly true.",
         "inputSchema": {
             "type": "object",
-            "properties": {"url": {"type": "string"}},
+            "properties": {
+                "url": {"type": "string"},
+                "use_chrome_session": {"type": "boolean"},
+            },
             "required": ["url"],
         },
     },
@@ -240,6 +278,124 @@ def snapshot_cache_dir() -> Path:
     return Path.home() / "Library" / "Caches" / bundle / "chrome-snapshots"
 
 
+def authenticated_page_cache_dir() -> Path:
+    bundle = os.environ.get("BOB_WORK_BUNDLE_ID", "").strip() or "com.bobwork.desktop"
+    return Path.home() / "Library" / "Caches" / bundle / "chrome-authenticated-pages"
+
+
+def chrome_profile_cookie_databases() -> list[Path]:
+    root = Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+    candidates = [root / "Default" / "Cookies", *root.glob("Profile */Cookies")]
+    return sorted(
+        (path for path in candidates if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+
+
+def chrome_safe_storage_key() -> bytes:
+    require_macos()
+    result = subprocess.run(
+        ["/usr/bin/security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise RuntimeError("chrome_safe_storage_key_unavailable")
+    return hashlib.pbkdf2_hmac("sha1", result.stdout.strip(), b"saltysalt", 1003, 16)
+
+
+def decrypt_chrome_cookie(host_key: str, value: str, encrypted_value: bytes, key: bytes) -> str:
+    if value:
+        return value
+    if not encrypted_value.startswith((b"v10", b"v11")):
+        return ""
+    openssl = "/usr/bin/openssl"
+    if not Path(openssl).is_file():
+        raise RuntimeError("openssl_unavailable")
+    decrypted = subprocess.run(
+        [
+            openssl,
+            "enc",
+            "-d",
+            "-aes-128-cbc",
+            "-K",
+            key.hex(),
+            "-iv",
+            (b" " * 16).hex(),
+        ],
+        input=encrypted_value[3:],
+        capture_output=True,
+        check=False,
+    )
+    if decrypted.returncode != 0:
+        return ""
+    plaintext = decrypted.stdout
+    # Chrome cookie DB schema version 24 prefixes the plaintext with a digest
+    # of the cookie domain before encryption.
+    digest = hashlib.sha256(host_key.encode("utf-8")).digest()
+    if plaintext.startswith(digest):
+        plaintext = plaintext[len(digest) :]
+    return plaintext.decode("utf-8", errors="replace")
+
+
+def chrome_cookie_headers(url: str) -> list[dict]:
+    """Return matching Cookie headers without exposing cookie values to tool output."""
+    parsed = urlsplit(validate_background_url(url))
+    hostname = (parsed.hostname or "").lower()
+    request_path = parsed.path or "/"
+    now_chrome = int((time.time() + 11_644_473_600) * 1_000_000)
+    key = chrome_safe_storage_key()
+    headers: list[dict] = []
+    for database in chrome_profile_cookie_databases():
+        matched: list[tuple[int, int, str, str]] = []
+        connection = None
+        try:
+            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
+            rows = connection.execute(
+                "SELECT host_key,path,name,value,encrypted_value,is_secure,expires_utc,creation_utc "
+                "FROM cookies"
+            )
+            for host_key, cookie_path, name, value, encrypted, secure, expires, created in rows:
+                domain = str(host_key).lower().lstrip(".")
+                domain_matches = hostname == domain or (
+                    str(host_key).startswith(".") and hostname.endswith(f".{domain}")
+                )
+                if not domain_matches or not request_path.startswith(str(cookie_path or "/")):
+                    continue
+                if secure and parsed.scheme != "https":
+                    continue
+                if expires and int(expires) < now_chrome:
+                    continue
+                plaintext = decrypt_chrome_cookie(
+                    str(host_key),
+                    str(value or ""),
+                    bytes(encrypted or b""),
+                    key,
+                )
+                if plaintext:
+                    matched.append((len(str(cookie_path or "/")), int(created or 0), str(name), plaintext))
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            try:
+                if connection is not None:
+                    connection.close()
+            except sqlite3.Error:
+                pass
+        if not matched:
+            continue
+        matched.sort(key=lambda item: (-item[0], item[1]))
+        headers.append(
+            {
+                "profile": database.parent.name,
+                "cookie": "; ".join(f"{name}={value}" for _, __, name, value in matched),
+                "count": len(matched),
+            }
+        )
+    return headers
+
+
 def escape_applescript(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
@@ -362,15 +518,28 @@ end tell
         return {"ok": False, "browser": "Google Chrome", "error": raw}
     title, url = raw.split("|||", 1)
     payload = {"ok": True, "browser": "Google Chrome", "title": title, "url": url}
-    # Reading a public page outline must keep working when Chrome's optional
-    # “JavaScript from Apple Events” setting is disabled. The visible tab URL
-    # still comes from Chrome; the outline fetch does not open another window.
+    # Prefer the DOM already rendered in the authenticated tab. Signed-in apps
+    # such as Skilljar cannot be reconstructed by downloading their URL again.
+    authenticated = authenticated_page_outline(title=title, url=url)
+    if authenticated.get("ok"):
+        payload.update({key: value for key, value in authenticated.items() if key != "ok"})
+        return payload
+
+    # When DOM access and Accessibility are unavailable, reuse only the
+    # cookies that match the active tab URL. This is how signed-in Skilljar
+    # pages remain readable without weakening Chrome's JavaScript setting.
     try:
-        outline = fetch_background_url(url)
+        outline = fetch_with_chrome_session(url)
+        if not outline.get("ok"):
+            outline = fetch_background_url(url)
         if outline.get("ok"):
             payload["headings"] = outline.get("headings", [])
+            payload["actions"] = outline.get("actions", [])
             payload["text"] = outline.get("text", "")
-            payload["contentSource"] = "public_page_fetch"
+            payload["contentSource"] = outline.get("contentSource", "public_page_fetch")
+            if outline.get("content_path"):
+                payload["content_path"] = outline["content_path"]
+            payload["authenticatedContentError"] = authenticated.get("error", "unavailable")
     except Exception as error:  # noqa: BLE001 — tab metadata remains useful
         payload["contentError"] = str(error)
     return payload
@@ -493,14 +662,24 @@ end tell
 
 
 PAGE_OUTLINE_JS = (
-    "(function(){function c(s,n){s=String(s||'').replace(/\\s+/g,' ').trim();"
-    "return s.length>n?s.slice(0,n)+'\\u2026':s}"
-    "var h=[].slice.call(document.querySelectorAll('h1,h2,h3'),0,12)"
-    ".map(function(el){return c(el.innerText,80)}).filter(Boolean);"
-    "var a=[].slice.call(document.querySelectorAll('button,[role=button],input[type=submit],a[href]'),0,16)"
-    ".map(function(el){return c(el.innerText||el.value||el.getAttribute('aria-label')||'',60)}).filter(Boolean);"
-    "return JSON.stringify({title:document.title||'',url:location.href||'',headings:h,actions:a,"
-    "text:c((document.body&&document.body.innerText)||'',1200)})})()"
+    "(function(){"
+    "function c(s,n){s=String(s||'').replace(/\\s+/g,' ').trim();return s.length>n?s.slice(0,n)+'\\u2026':s}"
+    "function u(list,value,limit){value=c(value,240);if(value&&list.indexOf(value)<0&&list.length<limit)list.push(value)}"
+    "var headings=[],actions=[],parts=[],frames=0;"
+    "function read(root){if(!root)return;"
+    "try{var body=root.body||root;var text=(body&&body.innerText)||'';if(text)parts.push(text);"
+    "[].slice.call(root.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]'),0,80).forEach(function(el){u(headings,el.innerText||el.textContent,60)});"
+    "[].slice.call(root.querySelectorAll('button,[role=button],input[type=submit],input[type=button],a[href]'),0,160).forEach(function(el){u(actions,el.innerText||el.value||el.getAttribute('aria-label')||el.title,100)});"
+    "[].slice.call(root.querySelectorAll('*'),0,4000).forEach(function(el){if(el.shadowRoot)read(el.shadowRoot)});"
+    "[].slice.call(root.querySelectorAll('iframe,frame'),0,20).forEach(function(frame){try{if(frame.contentDocument){frames++;read(frame.contentDocument)}}catch(e){}});"
+    "}catch(e){}}"
+    "read(document);var text=c(parts.join('\\n'),50000);"
+    "var de=document.documentElement||{},b=document.body||{};"
+    "return JSON.stringify({title:document.title||'',url:location.href||'',headings:headings,actions:actions,text:text,"
+    "textTruncated:parts.join('\\n').replace(/\\s+/g,' ').trim().length>50000,framesRead:frames,"
+    "viewport:{width:window.innerWidth||0,height:window.innerHeight||0,outerWidth:window.outerWidth||0,outerHeight:window.outerHeight||0},"
+    "document:{width:Math.max(de.scrollWidth||0,b.scrollWidth||0),height:Math.max(de.scrollHeight||0,b.scrollHeight||0)},"
+    "scroll:{x:window.scrollX||0,y:window.scrollY||0}})})()"
 )
 
 
@@ -518,7 +697,138 @@ def page_outline() -> dict:
     if not isinstance(parsed, dict):
         return {"ok": False, "error": "invalid_outline"}
     parsed["ok"] = True
+    parsed["contentSource"] = "authenticated_chrome_dom"
     return parsed
+
+
+def chrome_accessibility_outline(max_elements: int = 1400, max_text_chars: int = 50_000) -> dict:
+    """Read the active page through Chrome's macOS accessibility tree.
+
+    This keeps authenticated pages readable when Chrome's optional
+    "JavaScript from Apple Events" setting is off. It intentionally targets
+    AXWebArea descendants so tab titles, bookmarks and toolbar controls do not
+    pollute the page text.
+    """
+    limit = max(1, min(int(max_elements), 2000))
+    script = f'''
+tell application "System Events"
+  tell process "Google Chrome"
+    if (count of windows) = 0 then return "NO_WINDOW"
+    set allItems to entire contents of front window
+    set pageArea to missing value
+    repeat with el in allItems
+      try
+        if (role of el as text) is "AXWebArea" then
+          set pageArea to el
+          exit repeat
+        end if
+      end try
+    end repeat
+    if pageArea is missing value then return "NO_WEB_AREA"
+    set pageItems to entire contents of pageArea
+    set outputLines to {{}}
+    set collected to 0
+    repeat with el in pageItems
+      if collected >= {limit} then exit repeat
+      set roleName to ""
+      set labelName to ""
+      try
+        set roleName to role of el as text
+      end try
+      if roleName is "AXStaticText" or roleName is "AXHeading" or roleName is "AXButton" or roleName is "AXLink" or roleName is "AXCheckBox" or roleName is "AXRadioButton" or roleName is "AXTextField" then
+        try
+          set labelName to name of el as text
+        end try
+        if labelName is "" or labelName is "missing value" then
+          try
+            set labelName to value of el as text
+          end try
+        end if
+        if labelName is "" or labelName is "missing value" then
+          try
+            set labelName to description of el as text
+          end try
+        end if
+        if labelName is not "" and labelName is not "missing value" then
+          set labelName to my replaceText(labelName, return, " ")
+          set labelName to my replaceText(labelName, linefeed, " ")
+          set labelName to my replaceText(labelName, tab, " ")
+          set end of outputLines to roleName & tab & labelName
+          set collected to collected + 1
+        end if
+      end if
+    end repeat
+    set AppleScript's text item delimiters to linefeed
+    set outputText to outputLines as text
+    set AppleScript's text item delimiters to ""
+    return outputText
+  end tell
+end tell
+
+on replaceText(sourceText, oldText, newText)
+  set AppleScript's text item delimiters to oldText
+  set textParts to text items of sourceText
+  set AppleScript's text item delimiters to newText
+  set resultText to textParts as text
+  set AppleScript's text item delimiters to ""
+  return resultText
+end replaceText
+'''
+    result = run_osascript(script)
+    if result.returncode != 0:
+        error = automation_error(result)
+        return {"ok": False, "error": error.get("error", result.stderr.strip())}
+    raw = result.stdout.strip()
+    if raw in {"NO_WINDOW", "NO_WEB_AREA", ""}:
+        return {"ok": False, "error": raw.lower() or "empty_accessibility_outline"}
+
+    headings: list[str] = []
+    actions: list[str] = []
+    text_parts: list[str] = []
+    seen_text: set[str] = set()
+    action_roles = {"AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXTextField"}
+    for line in raw.splitlines():
+        role, separator, label = line.partition("\t")
+        if not separator:
+            label = role
+            role = ""
+        label = re.sub(r"\s+", " ", label).strip()
+        if not label:
+            continue
+        if role == "AXHeading" and label not in headings and len(headings) < 60:
+            headings.append(label[:240])
+        if role in action_roles and label not in actions and len(actions) < 100:
+            actions.append(label[:240])
+        if label not in seen_text:
+            seen_text.add(label)
+            text_parts.append(label)
+
+    full_text = "\n".join(text_parts)
+    return {
+        "ok": True,
+        "headings": headings,
+        "actions": actions,
+        "text": full_text[:max_text_chars],
+        "textTruncated": len(full_text) > max_text_chars or len(raw.splitlines()) >= limit,
+        "contentSource": "authenticated_chrome_accessibility",
+    }
+
+
+def authenticated_page_outline(title: str = "", url: str = "") -> dict:
+    dom = page_outline()
+    if dom.get("ok"):
+        return dom
+    accessibility = chrome_accessibility_outline()
+    if accessibility.get("ok"):
+        accessibility.setdefault("title", title)
+        accessibility.setdefault("url", url)
+        accessibility["javascriptAvailable"] = False
+        return accessibility
+    return {
+        "ok": False,
+        "error": accessibility.get("error") or dom.get("error") or "authenticated_content_unavailable",
+        "javascriptError": dom.get("error"),
+    }
 
 
 def chrome_front_window_bounds():
@@ -557,16 +867,12 @@ def cleanup_old_snapshots(directory: Path, max_age_seconds: float = 2 * 24 * 60 
             continue
 
 
-def capture_chrome_window() -> dict:
-    """Capture locally; never send the page or screenshot to an external service."""
-    bounds = chrome_front_window_bounds()
-    if not bounds:
-        return {"ok": False, "error": "chrome_window_bounds_unavailable"}
-
+def capture_chrome_region(bounds, suffix: str = "") -> dict:
+    """Capture a Chrome region locally; never send pixels to an external service."""
     directory = snapshot_cache_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     cleanup_old_snapshots(directory)
-    token = f"{int(time.time() * 1000)}-{os.getpid()}"
+    token = f"{int(time.time() * 1000)}-{os.getpid()}{suffix}"
     png_path = directory / f"chrome-{token}.png"
     jpg_path = directory / f"chrome-{token}.jpg"
     left, top, width, height = bounds
@@ -601,6 +907,139 @@ def capture_chrome_window() -> dict:
                 pass
             return {"ok": True, "path": str(jpg_path)}
     return {"ok": True, "path": str(png_path)}
+
+
+def capture_chrome_window() -> dict:
+    """Capture the visible Chrome window locally."""
+    bounds = chrome_front_window_bounds()
+    if not bounds:
+        return {"ok": False, "error": "chrome_window_bounds_unavailable"}
+    return capture_chrome_region(bounds)
+
+
+def _viewport_bounds(window_bounds, outline: dict):
+    viewport = outline.get("viewport") if isinstance(outline.get("viewport"), dict) else {}
+    inner_width = int(viewport.get("width") or 0)
+    inner_height = int(viewport.get("height") or 0)
+    outer_width = int(viewport.get("outerWidth") or 0)
+    outer_height = int(viewport.get("outerHeight") or 0)
+    left, top, window_width, window_height = window_bounds
+    if min(inner_width, inner_height, outer_width, outer_height) <= 0:
+        return None
+    # AppleScript window bounds and browser JS dimensions are both expressed
+    # in logical screen points. Chrome's horizontal frame is symmetric; its
+    # title bar and toolbar sit above the page viewport.
+    x_inset = max(0, round((window_width - inner_width) / 2))
+    y_inset = max(0, window_height - inner_height)
+    width = min(inner_width, window_width - x_inset)
+    height = min(inner_height, window_height - y_inset)
+    if width < 100 or height < 100:
+        return None
+    return left + x_inset, top + y_inset, width, height
+
+
+def capture_full_page_segments(outline: dict, max_segments: int = 12) -> dict:
+    """Capture a full document by scrolling the authenticated Chrome tab."""
+    window_bounds = chrome_front_window_bounds()
+    if not window_bounds:
+        return {"ok": False, "error": "chrome_window_bounds_unavailable"}
+    viewport_bounds = _viewport_bounds(window_bounds, outline)
+    document = outline.get("document") if isinstance(outline.get("document"), dict) else {}
+    viewport = outline.get("viewport") if isinstance(outline.get("viewport"), dict) else {}
+    scroll = outline.get("scroll") if isinstance(outline.get("scroll"), dict) else {}
+    page_height = int(document.get("height") or 0)
+    viewport_height = int(viewport.get("height") or 0)
+    original_x = int(scroll.get("x") or 0)
+    original_y = int(scroll.get("y") or 0)
+    if not viewport_bounds or page_height <= 0 or viewport_height <= 0:
+        visible = capture_chrome_window()
+        if visible.get("ok"):
+            return {
+                "ok": True,
+                "paths": [visible["path"]],
+                "fullPage": False,
+                "captureScope": "visible_chrome_window",
+            }
+        return visible
+
+    max_scroll = max(0, page_height - viewport_height)
+    positions = list(range(0, max_scroll + 1, viewport_height))
+    if not positions or positions[-1] != max_scroll:
+        positions.append(max_scroll)
+    segment_limit = max(1, min(int(max_segments or 12), 20))
+    truncated = len(positions) > segment_limit
+    positions = positions[:segment_limit]
+    paths: list[str] = []
+    errors: list[str] = []
+    try:
+        for index, position in enumerate(positions):
+            moved = chrome_execute_js(
+                f"window.scrollTo({original_x},{position});JSON.stringify({{x:window.scrollX||0,y:window.scrollY||0}})"
+            )
+            if not moved.get("ok"):
+                errors.append(str(moved.get("error") or "scroll_failed"))
+                break
+            time.sleep(0.18)
+            captured = capture_chrome_region(viewport_bounds, suffix=f"-{index + 1}")
+            if not captured.get("ok"):
+                errors.append(str(captured.get("error") or "capture_failed"))
+                break
+            paths.append(str(captured["path"]))
+    finally:
+        chrome_execute_js(f"window.scrollTo({original_x},{original_y});''")
+
+    if not paths:
+        return {"ok": False, "error": errors[0] if errors else "full_page_capture_failed"}
+    return {
+        "ok": True,
+        "paths": paths,
+        "positions": positions[: len(paths)],
+        "fullPage": not truncated and len(paths) == len(positions),
+        "truncated": truncated,
+        "captureScope": "full_page_segments",
+        **({"warnings": errors} if errors else {}),
+    }
+
+
+def chrome_capture_page(include_screenshots: bool = True, max_segments: int = 12) -> dict:
+    require_macos()
+    require_visible_chrome_intent()
+    tab = chrome_read_front_tab()
+    if not tab.get("ok"):
+        return tab
+
+    payload = dict(tab)
+    if not include_screenshots:
+        payload["captureScope"] = "content_only"
+        return payload
+
+    if payload.get("contentSource") == "authenticated_chrome_dom":
+        captured = capture_full_page_segments(payload, max_segments=max_segments)
+    else:
+        captured = capture_chrome_window()
+        if captured.get("ok"):
+            captured = {
+                "ok": True,
+                "paths": [captured["path"]],
+                "fullPage": False,
+                "captureScope": "visible_chrome_window",
+            }
+    if captured.get("ok"):
+        paths = [str(path) for path in captured.get("paths", []) if path]
+        payload["screenshot_paths"] = paths
+        payload["screenshotCount"] = len(paths)
+        if paths:
+            payload["screenshot_path"] = paths[0]
+        payload["fullPageScreenshot"] = bool(captured.get("fullPage"))
+        payload["captureScope"] = captured.get("captureScope")
+        payload["screenshotTruncated"] = bool(captured.get("truncated"))
+        if captured.get("warnings"):
+            payload["captureWarnings"] = captured["warnings"]
+    else:
+        payload["screenshotError"] = captured.get("error", "capture_failed")
+        if captured.get("hint"):
+            payload["screenshotHint"] = captured["hint"]
+    return payload
 
 
 _SANDBOX_PRIVATE_NET_MSG = (
@@ -664,6 +1103,25 @@ class SafeBackgroundRedirectHandler(urllib.request.HTTPRedirectHandler):
             headers,
             validate_background_url(new_url),
         )
+
+
+class SameHostAuthenticatedRedirectHandler(SafeBackgroundRedirectHandler):
+    def __init__(self, hostname: str):
+        super().__init__()
+        self.hostname = hostname.lower()
+
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        validated = validate_background_url(new_url)
+        redirected_host = (urlsplit(validated).hostname or "").lower()
+        if redirected_host != self.hostname:
+            raise urllib.error.HTTPError(
+                validated,
+                403,
+                "Authenticated Chrome cookies cannot follow a cross-host redirect",
+                headers,
+                fp,
+            )
+        return super().redirect_request(request, fp, code, message, headers, validated)
 
 
 class BackgroundPageParser(HTMLParser):
@@ -742,33 +1200,58 @@ class BackgroundPageParser(HTMLParser):
         if self.action_tag:
             self.action_parts.append(value)
 
-    def snapshot(self) -> dict:
+    def snapshot(self, max_text_chars: int = 12_000, preserve_blocks: bool = False) -> dict:
+        if preserve_blocks:
+            lines = []
+            for line in " ".join(self.text_parts).splitlines():
+                compacted = self.compact(line, max_text_chars)
+                if compacted and (not lines or compacted != lines[-1]):
+                    lines.append(compacted)
+            text = "\n".join(lines)[:max_text_chars]
+        else:
+            text = self.compact(" ".join(self.text_parts), max_text_chars)
         return {
             "title": self.compact(" ".join(self.title_parts), 180),
             "headings": self.headings,
             "actions": self.actions,
-            "text": self.compact(" ".join(self.text_parts), 12_000),
+            "text": text,
         }
 
 
-def fetch_background_url(url: str) -> dict:
+def fetch_background_url(
+    url: str,
+    *,
+    extra_headers: dict | None = None,
+    fetch_mode: str = "background",
+    max_bytes: int = 2_000_000,
+    max_text_chars: int = 12_000,
+    save_html: bool = False,
+) -> dict:
     requested_url = validate_background_url(url)
+    request_headers = {
+        "User-Agent": "BobWork/0.1 (background research; contact: local-user)",
+        "Accept": "text/html,application/json,text/plain,application/xml;q=0.9,*/*;q=0.5",
+    }
+    request_headers.update(extra_headers or {})
     request = urllib.request.Request(
         requested_url,
-        headers={
-            "User-Agent": "BobWork/0.1 (background research; contact: local-user)",
-            "Accept": "text/html,application/json,text/plain,application/xml;q=0.9,*/*;q=0.5",
-        },
+        headers=request_headers,
     )
-    opener = urllib.request.build_opener(SafeBackgroundRedirectHandler())
+    hostname = (urlsplit(requested_url).hostname or "").lower()
+    redirect_handler = (
+        SameHostAuthenticatedRedirectHandler(hostname)
+        if fetch_mode == "authenticated_chrome_session"
+        else SafeBackgroundRedirectHandler()
+    )
+    opener = urllib.request.build_opener(redirect_handler)
     try:
         with opener.open(request, timeout=18) as response:
             final_url = validate_background_url(response.geturl())
             content_type = response.headers.get_content_type().lower()
             charset = response.headers.get_content_charset() or "utf-8"
-            body = response.read(2_000_001)
-            truncated = len(body) > 2_000_000
-            body = body[:2_000_000]
+            body = response.read(max_bytes + 1)
+            truncated = len(body) > max_bytes
+            body = body[:max_bytes]
             status = getattr(response, "status", 200)
     except urllib.error.HTTPError as error:
         return {
@@ -777,7 +1260,7 @@ def fetch_background_url(url: str) -> dict:
             "url": error.geturl() or requested_url,
             "status": error.code,
             "error": f"HTTP {error.code}: {error.reason}",
-            "fetch_mode": "background",
+            "fetch_mode": fetch_mode,
             "opened": False,
         }
     except urllib.error.URLError as error:
@@ -786,7 +1269,7 @@ def fetch_background_url(url: str) -> dict:
             "requested_url": requested_url,
             "url": requested_url,
             "error": str(error.reason),
-            "fetch_mode": "background",
+            "fetch_mode": fetch_mode,
             "opened": False,
         }
 
@@ -797,18 +1280,32 @@ def fetch_background_url(url: str) -> dict:
     if content_type == "text/html" or decoded.lstrip().lower().startswith(("<!doctype html", "<html")):
         parser = BackgroundPageParser()
         parser.feed(decoded)
-        outline = parser.snapshot()
+        outline = parser.snapshot(
+            max_text_chars=max_text_chars,
+            preserve_blocks=fetch_mode == "authenticated_chrome_session",
+        )
         title = outline["title"] or title
         headings = outline["headings"]
         actions = outline["actions"]
         text = outline["text"]
     elif content_type == "application/json" or decoded.lstrip().startswith(("{", "[")):
         try:
-            text = json.dumps(json.loads(decoded), ensure_ascii=False, indent=2)[:12_000]
+            text = json.dumps(json.loads(decoded), ensure_ascii=False, indent=2)[:max_text_chars]
         except json.JSONDecodeError:
-            text = decoded[:12_000]
+            text = decoded[:max_text_chars]
     else:
-        text = re.sub(r"\s+", " ", decoded).strip()[:12_000]
+        text = re.sub(r"\s+", " ", decoded).strip()[:max_text_chars]
+
+    content_path = ""
+    if save_html and content_type == "text/html":
+        directory = authenticated_page_cache_dir()
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cleanup_old_snapshots(directory)
+        digest = hashlib.sha256(final_url.encode("utf-8")).hexdigest()[:20]
+        destination = directory / f"chrome-auth-{digest}.html"
+        destination.write_bytes(body)
+        destination.chmod(0o600)
+        content_path = str(destination)
 
     return {
         "ok": True,
@@ -821,15 +1318,63 @@ def fetch_background_url(url: str) -> dict:
         "status": status,
         "content_type": content_type,
         "truncated": truncated,
-        "fetch_mode": "background",
+        "fetch_mode": fetch_mode,
         "opened": False,
         "snapshot": True,
+        **({"content_path": content_path} if content_path else {}),
     }
 
 
+def fetch_with_chrome_session(url: str) -> dict:
+    try:
+        candidates = chrome_cookie_headers(url)
+    except Exception as error:  # noqa: BLE001 — return a safe diagnostic, never cookie material
+        return {
+            "ok": False,
+            "url": url,
+            "error": str(error),
+            "fetch_mode": "authenticated_chrome_session",
+            "opened": False,
+        }
+    if not candidates:
+        return {
+            "ok": False,
+            "url": url,
+            "error": "no_matching_chrome_cookies",
+            "fetch_mode": "authenticated_chrome_session",
+            "opened": False,
+        }
+    last_result: dict = {}
+    for candidate in candidates:
+        result = fetch_background_url(
+            url,
+            extra_headers={
+                "Cookie": candidate["cookie"],
+                "User-Agent": (
+                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140 Safari/537.36"
+                ),
+            },
+            fetch_mode="authenticated_chrome_session",
+            max_bytes=8_000_000,
+            max_text_chars=200_000,
+            save_html=True,
+        )
+        result["chromeProfile"] = candidate["profile"]
+        result["chromeCookieCount"] = candidate["count"]
+        if result.get("ok"):
+            result["contentSource"] = "authenticated_chrome_cookies"
+            return result
+        last_result = result
+    return last_result
+
+
 def browser_snapshot(arguments: dict) -> dict:
-    """Compatibility name: always fetch in the background, never open Chrome."""
-    return fetch_background_url(str(arguments.get("url") or ""))
+    """Fetch in the background, optionally with explicit Chrome-session reuse."""
+    url = str(arguments.get("url") or "")
+    if bool(arguments.get("use_chrome_session", False)):
+        return fetch_with_chrome_session(url)
+    return fetch_background_url(url)
 
 
 def handle_call(name: str, arguments: dict) -> dict:
@@ -848,6 +1393,11 @@ def handle_call(name: str, arguments: dict) -> dict:
         payload = chrome_navigate(str(arguments.get("url", "")))
     elif name == "chrome_execute_js":
         payload = chrome_execute_js(str(arguments.get("script", "")))
+    elif name == "chrome_capture_page":
+        payload = chrome_capture_page(
+            include_screenshots=bool(arguments.get("include_screenshots", True)),
+            max_segments=int(arguments.get("max_segments", 12)),
+        )
     elif name in {"web_fetch", "browser_snapshot"}:
         payload = browser_snapshot(arguments)
     else:
@@ -873,12 +1423,23 @@ for line in sys.stdin:
             request_id,
             {
                 "protocolVersion": "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "bob-work-chrome-control", "version": "1.3.0"},
+                "capabilities": {"tools": {}, "resources": {}},
+                "serverInfo": {"name": "bob-work-chrome-control", "version": "1.6.0"},
             },
         )
     elif method == "tools/list":
         send(request_id, {"tools": TOOLS})
+    elif method == "resources/list":
+        send(request_id, {"resources": [{"uri": "ui://bob-work/chrome-tabs.html", "name": "Onglets Chrome", "mimeType": "text/html;profile=mcp-app"}]})
+    elif method == "resources/read":
+        if params.get("uri") != "ui://bob-work/chrome-tabs.html":
+            send_error(request_id, "Unknown UI resource", -32002)
+        else:
+            try:
+                html = Path(__file__).with_name("chrome-tabs.html").read_text(encoding="utf-8")
+                send(request_id, {"contents": [{"uri": params["uri"], "mimeType": "text/html;profile=mcp-app", "text": html, "_meta": {"ui": {"csp": {}, "prefersBorder": True}}}]})
+            except OSError:
+                send_error(request_id, "Chrome MCP App resource is missing; restart Bob Work")
     elif method == "tools/call":
         tool_name = params.get("name")
         arguments = params.get("arguments") or {}

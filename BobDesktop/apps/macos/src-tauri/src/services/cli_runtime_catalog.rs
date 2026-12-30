@@ -124,7 +124,10 @@ pub fn bob_cli_search_paths(command: &str) -> Vec<PathBuf> {
     else {
         return paths;
     };
-    let slug = entry.runtime_id.strip_prefix("external.").unwrap_or(entry.runtime_id);
+    let slug = entry
+        .runtime_id
+        .strip_prefix("external.")
+        .unwrap_or(entry.runtime_id);
     collect_cli_binaries(
         &bob_runtimes_root().join("external").join(slug),
         command,
@@ -523,10 +526,7 @@ async fn install_archive_cli(manifest: &RuntimeManifest, candidate: &Path) -> Ap
             .await?;
             let bin_dir = candidate.join("bin");
             std::fs::create_dir_all(&bin_dir)?;
-            link_or_copy(
-                &sdk.join("bin").join(&command),
-                &bin_dir.join(&command),
-            )?;
+            link_or_copy(&sdk.join("bin").join(&command), &bin_dir.join(&command))?;
         }
         "oc-tar" | "terraform-zip" => {
             if layout == "terraform-zip" {
@@ -645,7 +645,15 @@ fn verify_sha256(path: &Path, expected: &str) -> AppResult<()> {
 }
 
 fn extract_tar_gz(archive: &Path, destination: &Path) -> AppResult<()> {
-    run_command_sync("tar", &["-xzf", &archive.to_string_lossy(), "-C", &destination.to_string_lossy()])
+    run_command_sync(
+        "tar",
+        &[
+            "-xzf",
+            &archive.to_string_lossy(),
+            "-C",
+            &destination.to_string_lossy(),
+        ],
+    )
 }
 
 fn extract_zip(archive: &Path, destination: &Path) -> AppResult<()> {
@@ -843,9 +851,8 @@ mod tests {
             preferred_registry_install_path(&managed),
             PathBuf::from("/Users/me/.bob/runtimes/docling/2.123.0")
         );
-        let venv = PathBuf::from(
-            "/Users/me/.bob/runtimes/external/docling-cli/2.123.0/venv/bin/docling",
-        );
+        let venv =
+            PathBuf::from("/Users/me/.bob/runtimes/external/docling-cli/2.123.0/venv/bin/docling");
         assert_eq!(
             preferred_registry_install_path(&venv),
             PathBuf::from("/Users/me/.bob/runtimes/external/docling-cli/2.123.0")
@@ -868,10 +875,10 @@ mod tests {
 
     #[test]
     fn discover_system_cli_skips_bob_managed_binaries() {
-        let bob_path = PathBuf::from("/Users/me/.bob/runtimes/external/gcloud-cli/531.0.0/bin/gcloud");
+        let bob_path =
+            PathBuf::from("/Users/me/.bob/runtimes/external/gcloud-cli/531.0.0/bin/gcloud");
         assert!(is_bob_managed_binary(&bob_path));
-        let docling_path =
-            PathBuf::from("/Users/me/.bob/runtimes/docling/2.123.0/bin/docling");
+        let docling_path = PathBuf::from("/Users/me/.bob/runtimes/docling/2.123.0/bin/docling");
         assert!(is_bob_managed_binary(&docling_path));
         let brew_path = PathBuf::from("/opt/homebrew/bin/gcloud");
         assert!(!is_bob_managed_binary(&brew_path));
@@ -892,10 +899,7 @@ mod tests {
             Some(crate::models::runtime::PythonMode::Isolated)
         );
         assert_eq!(
-            manifest
-                .source
-                .as_ref()
-                .map(|source| source.kind.as_str()),
+            manifest.source.as_ref().map(|source| source.kind.as_str()),
             Some("trusted-python-index")
         );
     }

@@ -2,23 +2,24 @@ import { Ionicons } from '@expo/vector-icons'
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio'
 import * as DocumentPicker from 'expo-document-picker'
 import * as FileSystem from 'expo-file-system/legacy'
+import * as ImagePicker from 'expo-image-picker'
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, FlatList, Image, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { AppModal } from '../components/AppModal'
-import { GrowingPromptInput } from '../components/GrowingPromptInput'
 import { NoProjectIcon } from '../components/NoProjectIcon'
+import { PromptAddMenu } from '../components/PromptAddMenu'
 import { PromptAutocompleteList } from '../components/PromptAutocompleteList'
-import { SelectedPluginChips } from '../components/SelectedPluginChips'
+import { PromptRichEditor, type PromptRichEditorHandle } from '../components/PromptRichEditor'
 import { TaskPermissionsList } from '../components/TaskPermissionsList'
 import { ConnectionStatusBar } from '../components/ConnectionStatusBar'
 import { AppContext } from '../context/AppContext'
 import { isConnectionFailure } from '../api'
 import { modeLabel } from '../labels'
-import { addPluginReference, removePluginReference } from '../pluginReferences'
-import { applyPromptAutocomplete, buildPromptAutocompleteItems, detectPromptAutocomplete, type PromptAutocompleteItem } from '../promptAutocomplete'
+import { buildPromptAutocompleteItems, detectPromptAutocomplete, type PromptAutocompleteItem } from '../promptAutocomplete'
+import { buildPromptCapabilityOptions, parsePromptCapabilities, visiblePromptText } from '../promptCapabilities'
 import { getTaskApprovalSnapshot, hydrateTaskPermissionStore, useTaskApprovalStore } from '../taskPermissionStore'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { BobSlashCommand, Catalog, Conversation, ConversationItem, ModeOption, Project, PromptAttachment } from '../types'
 import { formatDate } from '../i18n'
 
@@ -26,6 +27,9 @@ const HISTORY_PAGE_SIZE = 8
 type Filter = 'recent' | 'active' | 'completed' | 'scheduled' | 'archived'
 
 export function ConversationsScreen({ projectFilter, onClearFilter, onOpen }: { projectFilter?: string; onClearFilter: () => void; onOpen: (conversation: Conversation) => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const insets = useSafeAreaInsets()
   const { api, bootstrap, connected, disconnect, history, historyLoading, historyError, unreadConversationIds, markConversationRead, refreshHistory, language, t } = useContext(AppContext)
   const [refreshing, setRefreshing] = useState(false)
@@ -118,7 +122,7 @@ export function ConversationsScreen({ projectFilter, onClearFilter, onOpen }: { 
   }
   const filters: Filter[] = ['recent', 'active', 'completed', 'scheduled', 'archived']
 
-  return <KeyboardAvoidingView style={commonStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.bottom : 0}>
+  return <KeyboardAvoidingView enabled={false} style={commonStyles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? insets.bottom : 0}>
     <ConnectionStatusBar action={<Pressable disabled={!connected} style={!connected && styles.disabledAction} onPress={() => setCreateModal(true)} hitSlop={10} accessibilityLabel={t('newConversation')}><Ionicons name="add-circle" size={28} color={colors.accent} /></Pressable>} />
     {projectFilter && <Pressable style={styles.projectFilter} onPress={onClearFilter}><Text style={styles.filterText}>{projectNames.get(projectFilter) ?? t('allProjects')}</Text><Ionicons name="close" color={colors.textMuted} /></Pressable>}
     <View style={styles.searchRow}><View style={styles.searchBox}><Ionicons name="search" size={17} color={colors.textMuted} /><TextInput value={search} onChangeText={setSearch} style={styles.searchInput} placeholder={t('searchConversations')} placeholderTextColor={colors.textMuted} />{searching && <ActivityIndicator size="small" color={colors.accent} />}</View></View>
@@ -165,16 +169,23 @@ export function ConversationsScreen({ projectFilter, onClearFilter, onOpen }: { 
 }
 
 function ProjectChoices({ projects, selected, onSelect, noProject }: { projects: Project[]; selected: string; onSelect: (id: string) => void; noProject: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   return <FlatList horizontal style={styles.choiceScroller} contentContainerStyle={styles.choiceContent} data={[{ id: '', name: noProject } as Project, ...projects]} keyExtractor={item => item.id || 'none'} showsHorizontalScrollIndicator={false} renderItem={({ item }) => <Pressable style={[styles.choice, selected === item.id && styles.choiceSelected]} onPress={() => onSelect(item.id)}>{!item.id ? <NoProjectIcon size={17} color={selected === item.id ? colors.text : colors.textMuted} /> : null}<Text style={[styles.choiceText, selected === item.id && styles.choiceTextSelected]} numberOfLines={1}>{item.name}</Text></Pressable>} ItemSeparatorComponent={() => <View style={{ width: 8 }} />} />
 }
 
-function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen: (conversation: Conversation) => void }) {
+export function QuickPromptComposer({ projectId, onOpen, initialPrompt }: { projectId?: string; onOpen: (conversation: Conversation) => void; initialPrompt?: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, bootstrap, connected, history, refreshHistory, t } = useContext(AppContext)
   const taskApproval = useTaskApprovalStore()
   const [prompt, setPrompt] = useState('')
+  useEffect(() => { if (initialPrompt) setPrompt(initialPrompt) }, [initialPrompt])
   const [mode, setMode] = useState(bootstrap?.settings.defaultMode || 'agent')
   const [modes, setModes] = useState<ModeOption[]>([{ id: 'agent', name: 'agent' }, { id: 'plan', name: 'plan' }, { id: 'ask', name: 'ask' }])
-  const [catalog, setCatalog] = useState<Catalog>({ plugins: [], skills: [], integrations: [], mcpServers: [], dbConnections: [] })
+  const [catalog, setCatalog] = useState<Catalog>({ plugins: [], skills: [], integrations: [], mcpServers: [], dbConnections: [], capabilities: [] })
   const [slashCommands, setSlashCommands] = useState<BobSlashCommand[]>([])
   const [pluginIds, setPluginIds] = useState<string[]>([])
   const [skillSlugs, setSkillSlugs] = useState<string[]>([])
@@ -185,13 +196,36 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
   const [toolsModal, setToolsModal] = useState(false)
   const [modeModal, setModeModal] = useState(false)
   const [projectModal, setProjectModal] = useState(false)
-  const [catalogSearch, setCatalogSearch] = useState('')
   const [sending, setSending] = useState(false)
   const [audioBusy, setAudioBusy] = useState(false)
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY)
   const recorderState = useAudioRecorderState(recorder, 250)
+  const promptEditorRef = useRef<PromptRichEditorHandle>(null)
+  const promptSelectionRef = useRef({ start: 0, end: 0 })
+  const sendLockRef = useRef(false)
   const projects = history?.projects ?? []
   const project = projects.find(item => item.id === selectedProjectId) ?? null
+
+  const configuredAgentRuntimes = useMemo(() => {
+    const runtime = bootstrap?.ica
+    if (!runtime) return []
+    if (runtime.runtimes?.length) return runtime.runtimes
+    if (bootstrap?.agentSupport) return []
+    return runtime.ready ? [{ kind: runtime.endpointKind ?? 'ica', defaultModel: runtime.defaultModel, reasoningEffort: runtime.reasoningEffort, models: runtime.models }] : []
+  }, [bootstrap?.agentSupport, bootstrap?.ica])
+  const agentSupport = bootstrap?.agentSupport?.length ? bootstrap.agentSupport.filter(kind => kind === 'bob' || kind === 'ica' || kind === 'ollama' || kind === 'custom') : ['bob', 'ica', 'ollama', 'custom']
+  const bobSupported = agentSupport.includes('bob')
+  const runtimeSelectorVisible = agentSupport.length > 0
+  const icaReady = configuredAgentRuntimes.length > 0
+
+  const [providerModal, setProviderModal] = useState(false)
+  const [modelModal, setModelModal] = useState(false)
+  const [modelSearch, setModelSearch] = useState('')
+  const [agentProvider, setAgentProvider] = useState<'bob' | 'ica'>(bobSupported ? 'bob' : 'ica')
+  const [icaEndpointKind, setIcaEndpointKind] = useState<string>('ica')
+  const [icaModel, setIcaModel] = useState('')
+  const [icaModels, setIcaModels] = useState<string[]>([])
+  const icaSelected = agentProvider === 'ica'
 
   useEffect(() => { setSelectedProjectId(projectId ?? '') }, [projectId])
   useEffect(() => { void hydrateTaskPermissionStore() }, [])
@@ -201,14 +235,13 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
     if (!api) return () => { mounted = false }
     void Promise.all([api.catalog(), api.modes(), api.slashCommands().catch(() => [])]).then(([nextCatalog, nextModes, nextSlashCommands]) => {
       if (!mounted) return
-      const allowed = project?.allowedPlugins ?? []
-      const allowedIntegrations = project?.allowedIntegrations ?? []
       const next = {
-        plugins: nextCatalog.plugins.filter(item => item.enabled && (allowed.length === 0 || allowed.includes(item.id))),
-        skills: nextCatalog.skills.filter(item => item.enabled && (allowed.length === 0 || allowed.includes(`skill:${item.slug}`))),
-        integrations: allowedIntegrations.length === 0 ? nextCatalog.integrations : nextCatalog.integrations.filter(item => allowedIntegrations.includes(item.id)),
-        mcpServers: nextCatalog.mcpServers.filter(item => item.enabled && (allowedIntegrations.length === 0 || allowedIntegrations.includes(`mcp:${item.name}`))),
+        plugins: nextCatalog.plugins.filter(item => item.enabled),
+        skills: nextCatalog.skills.filter(item => item.enabled),
+        integrations: nextCatalog.integrations,
+        mcpServers: nextCatalog.mcpServers.filter(item => item.enabled),
         dbConnections: nextCatalog.dbConnections.filter(item => item.enabled),
+        capabilities: nextCatalog.capabilities ?? [],
       }
       setCatalog(next)
       setModes(nextModes.length ? nextModes : modes)
@@ -219,7 +252,23 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
       setDbNames(current => current.filter(name => next.dbConnections.some(item => item.name === name)))
     }).catch(() => undefined)
     return () => { mounted = false }
-  }, [api, selectedProjectId, project?.allowedPlugins, project?.allowedIntegrations])
+  }, [api, selectedProjectId])
+
+  useEffect(() => {
+    const ica = bootstrap?.ica
+    if (!ica || !icaReady) {
+      setAgentProvider(bobSupported ? 'bob' : 'ica')
+      setIcaModels([])
+      return
+    }
+    const nextProvider = !bobSupported || ica.agentProvider === 'ica' ? 'ica' : 'bob'
+    setAgentProvider(nextProvider)
+    const activeKind = (ica.endpointKind === 'ollama' || ica.endpointKind === 'custom') ? ica.endpointKind : 'ica'
+    const activeRuntime = configuredAgentRuntimes.find(item => item.kind === activeKind) ?? configuredAgentRuntimes[0]
+    if (activeRuntime && activeRuntime.kind !== 'bob') setIcaEndpointKind(activeRuntime.kind)
+    setIcaModel(activeRuntime?.defaultModel ?? '')
+    setIcaModels(activeRuntime?.models ?? [])
+  }, [bootstrap?.ica, bobSupported, configuredAgentRuntimes, icaReady])
 
   useEffect(() => {
     setMode(project?.defaultMode || bootstrap?.settings.defaultMode || 'agent')
@@ -229,16 +278,22 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
     setDbNames([])
   }, [bootstrap?.settings.defaultMode, selectedProjectId, project?.defaultMode])
 
-  const toggle = (value: string, values: string[], setter: (next: string[]) => void) => setter(values.includes(value) ? values.filter(item => item !== value) : [...values, value])
-  const togglePlugin = (pluginId: string) => {
-    const removing = pluginIds.includes(pluginId)
-    setPluginIds(current => removing ? current.filter(item => item !== pluginId) : [...current, pluginId])
-    setPrompt(current => removing ? removePluginReference(current, pluginId) : addPluginReference(current, pluginId))
+  const capabilityOptions = useMemo(() => buildPromptCapabilityOptions(catalog, attachments), [attachments, catalog])
+  const updatePrompt = (next: string) => {
+    setPrompt(next)
+    const audioIds = new Set(parsePromptCapabilities(next)
+      .filter((part): part is Extract<ReturnType<typeof parsePromptCapabilities>[number], { type: 'capability' }> => part.type === 'capability' && part.kind === 'audio')
+      .map(part => part.id))
+    setAttachments(current => current.filter(item => !item.mimeType?.startsWith('audio/') || audioIds.has(item.id)))
   }
-  const removePlugin = (pluginId: string) => {
-    setPluginIds(current => current.filter(item => item !== pluginId))
-    setPrompt(current => removePluginReference(current, pluginId))
-  }
+  useEffect(() => {
+    const active = parsePromptCapabilities(prompt).filter(part => part.type === 'capability')
+    const unique = (kind: string) => [...new Set(active.filter(part => part.kind === kind).map(part => part.id))]
+    setPluginIds(unique('plugin'))
+    setSkillSlugs([...unique('skill'), ...unique('integration').map(id => `bob-work-${id}`)])
+    setMcpNames(unique('mcp'))
+    setDbNames(unique('db'))
+  }, [prompt])
 
   const attachDocuments = async () => {
     setToolsModal(false)
@@ -255,6 +310,40 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
     } catch { Alert.alert(t('error'), t('uploadFailed')) }
   }
 
+  const attachImages = async () => {
+    setToolsModal(false)
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync()
+    if (!permission.granted) { Alert.alert(t('error'), t('imagePermission')); return }
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, base64: true, quality: .86 })
+      if (result.canceled) return
+      const prepared = result.assets.flatMap((asset, index) => asset.base64 ? [{
+        id: `${Date.now()}-image-${index}`,
+        name: asset.fileName ?? `image-${index + 1}.jpg`,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+        dataBase64: asset.base64,
+      }] : [])
+      setAttachments(current => [...current, ...prepared])
+    } catch { Alert.alert(t('error'), t('uploadFailed')) }
+  }
+
+  const captureImage = async () => {
+    setToolsModal(false)
+    const permission = await ImagePicker.requestCameraPermissionsAsync()
+    if (!permission.granted) { Alert.alert(t('error'), t('cameraPermission')); return }
+    try {
+      const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], base64: true, quality: .86 })
+      if (result.canceled) return
+      const prepared = result.assets.flatMap((asset, index) => asset.base64 ? [{
+        id: `${Date.now()}-camera-${index}`,
+        name: asset.fileName ?? `camera-${index + 1}.jpg`,
+        mimeType: asset.mimeType ?? 'image/jpeg',
+        dataBase64: asset.base64,
+      }] : [])
+      setAttachments(current => [...current, ...prepared])
+    } catch { Alert.alert(t('error'), t('uploadFailed')) }
+  }
+
   const toggleRecording = async () => {
     if (audioBusy) return
     setAudioBusy(true)
@@ -266,12 +355,15 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
         if (!uri) throw new Error('recording-unavailable')
         const stamp = new Date().toISOString().replace(/[:.]/g, '-')
         const dataBase64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })
-        setAttachments(current => [...current, {
-          id: `voice-${stamp}`,
+        const id = `voice-${stamp}`
+        const attachment = {
+          id,
           name: `dictaphone-${stamp}.m4a`,
           mimeType: 'audio/mp4',
           dataBase64,
-        }])
+        }
+        setAttachments(current => [...current, attachment])
+        promptEditorRef.current?.insertCapability({ kind: 'audio', id, label: attachment.name, detail: t('voiceRecording'), icon: 'audio', token: `@audio:${id}` })
       } else {
         const permission = await requestRecordingPermissionsAsync()
         if (!permission.granted) { Alert.alert(t('microphonePermissionTitle'), t('microphonePermission')); return }
@@ -286,10 +378,12 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
   }
 
   const send = async () => {
-    if (!api || sending || recorderState.isRecording || (!prompt.trim() && attachments.length === 0)) return
+    if (!api || sending || sendLockRef.current || recorderState.isRecording || (!prompt.trim() && attachments.length === 0)) return
+    sendLockRef.current = true
     const hasVoice = attachments.some(item => item.mimeType?.startsWith('audio/'))
+    const visibleText = visiblePromptText(prompt)
     const content = prompt.trim() || t(hasVoice ? 'voicePromptFallback' : 'attachmentPromptFallback')
-    const title = prompt.trim().replace(/\s+/g, ' ').slice(0, 80) || t(hasVoice ? 'voiceRecording' : 'newConversation')
+    const title = visibleText.replace(/\s+/g, ' ').slice(0, 80) || t(hasVoice ? 'voiceRecording' : 'newConversation')
     setSending(true)
     let conversation: Conversation | null = null
     try {
@@ -305,6 +399,9 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
         dbNames,
         attachments,
         taskApproval: getTaskApprovalSnapshot(),
+        agentProvider,
+        icaEndpointKind,
+        icaModel,
       })
       setPrompt('')
       setAttachments([])
@@ -313,50 +410,52 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
     } catch (error) {
       Alert.alert(t('error'), t(isConnectionFailure(error) ? 'connectionFailed' : 'sendFailed'))
       if (conversation) onOpen(conversation)
-    } finally { setSending(false) }
+    } finally {
+      sendLockRef.current = false
+      setSending(false)
+    }
   }
 
-  const selectedTools = pluginIds.length + skillSlugs.length + mcpNames.length + dbNames.length
-  const selectedPlugins = catalog.plugins.filter(item => pluginIds.includes(item.id))
-  const autocompleteItems = useMemo(() => buildPromptAutocompleteItems(prompt, catalog, slashCommands), [catalog, prompt, slashCommands])
-  const autocompleteQuery = detectPromptAutocomplete(prompt)
+  const autocompleteItems = useMemo(() => buildPromptAutocompleteItems(prompt, catalog, slashCommands, promptSelectionRef.current.end), [catalog, prompt, slashCommands])
+  const autocompleteQuery = detectPromptAutocomplete(prompt, promptSelectionRef.current.end)
   const selectAutocomplete = (item: PromptAutocompleteItem) => {
-    const active = detectPromptAutocomplete(prompt)
+    const active = detectPromptAutocomplete(prompt, promptSelectionRef.current.end)
     if (!active) return
-    setPrompt(applyPromptAutocomplete(prompt, active, item.insert))
-    if (!item.resourceId) return
-    const resourceId = item.resourceId
-    const addUnique = (current: string[]) => current.includes(resourceId) ? current : [...current, resourceId]
-    if (item.kind === 'plugin') setPluginIds(addUnique)
-    else if (item.kind === 'skill' || item.kind === 'integration') setSkillSlugs(addUnique)
-    else if (item.kind === 'mcp') setMcpNames(addUnique)
-    else if (item.kind === 'db') setDbNames(addUnique)
+    const end = item.insert.endsWith(' ') && /\s/.test(prompt[promptSelectionRef.current.end] ?? '')
+      ? promptSelectionRef.current.end + 1
+      : promptSelectionRef.current.end
+    promptEditorRef.current?.replaceRange(active.startIndex, end, item.insert)
   }
-  const query = catalogSearch.trim().toLocaleLowerCase()
-  const matches = (...parts: Array<string | null | undefined>) => !query || parts.join(' ').toLocaleLowerCase().includes(query)
-  const visiblePlugins = catalog.plugins.filter(item => matches(item.id, item.name, item.description))
-  const visibleSkills = catalog.skills.filter(item => matches(item.slug, item.name, item.description))
-  const visibleIntegrations = catalog.integrations.filter(item => matches(item.id, item.name))
-  const visibleMcpServers = catalog.mcpServers.filter(item => matches(item.name, item.transport, item.status))
-  const visibleDbConnections = catalog.dbConnections.filter(item => matches(item.name, item.engine))
   const canSend = connected && !sending && !recorderState.isRecording && Boolean(prompt.trim() || attachments.length)
   const recordingSeconds = Math.max(0, Math.floor(recorderState.durationMillis / 1000))
+  const visibleIcaModels = icaModels.filter(item => !modelSearch.trim() || item.toLocaleLowerCase().includes(modelSearch.trim().toLocaleLowerCase()))
 
   return <>
     <View style={styles.quickComposer}>
-      <SelectedPluginChips plugins={selectedPlugins} accessibilityLabel={t('selectedPlugins')} removeLabel={name => t('removePlugin', { name })} onRemove={removePlugin} />
-      {attachments.length > 0 ? <ScrollView horizontal style={styles.quickAttachmentScroller} contentContainerStyle={styles.quickAttachments} showsHorizontalScrollIndicator={false}>{attachments.map(item => <View key={item.id} style={styles.quickAttachment}><Ionicons name={item.mimeType?.startsWith('audio/') ? 'mic' : 'document-outline'} size={14} color={colors.accent} /><Text style={styles.quickAttachmentName} numberOfLines={1}>{item.name}</Text><Pressable onPress={() => setAttachments(current => current.filter(value => value.id !== item.id))} accessibilityLabel={t('remove')}><Ionicons name="close-circle" size={16} color={colors.textMuted} /></Pressable></View>)}</ScrollView> : null}
+      {attachments.some(item => !item.mimeType?.startsWith('audio/')) ? <ScrollView horizontal style={styles.quickAttachmentScroller} contentContainerStyle={styles.quickAttachments} showsHorizontalScrollIndicator={false}>{attachments.filter(item => !item.mimeType?.startsWith('audio/')).map(item => <View key={item.id} style={styles.quickAttachment}><Ionicons name="document-outline" size={14} color={colors.accent} /><Text style={styles.quickAttachmentName} numberOfLines={1}>{item.name}</Text><Pressable onPress={() => setAttachments(current => current.filter(value => value.id !== item.id))} accessibilityLabel={t('remove')}><Ionicons name="close-circle" size={16} color={colors.textMuted} /></Pressable></View>)}</ScrollView> : null}
       <PromptAutocompleteList items={autocompleteItems} title={t(autocompleteQuery?.trigger === '/' ? 'bobCommands' : 'addToPrompt')} onSelect={selectAutocomplete} />
       <View style={styles.quickPromptRow}>
-        <Pressable style={styles.quickSquareButton} onPress={() => { setCatalogSearch(''); setToolsModal(true) }} accessibilityLabel={t('attach')}><Ionicons name="add" size={24} color={colors.text} />{selectedTools > 0 ? <View style={styles.quickBadge}><Text style={styles.quickBadgeText}>{selectedTools}</Text></View> : null}</Pressable>
-        <GrowingPromptInput style={styles.quickPrompt} value={prompt} onChangeText={setPrompt} placeholder={t('promptPlaceholder')} placeholderTextColor={colors.textMuted} accessibilityLabel={t('promptPlaceholder')} />
+        <Pressable style={styles.quickSquareButton} onPress={() => setToolsModal(true)} accessibilityLabel={t('attach')}><Ionicons name="add" size={24} color={colors.text} /></Pressable>
+        <PromptRichEditor ref={promptEditorRef} style={styles.quickPrompt} value={prompt} capabilities={capabilityOptions} onChangeText={updatePrompt} onSelectionChange={selection => { promptSelectionRef.current = selection }} placeholder={t('promptPlaceholder')} />
         <Pressable style={[styles.quickSquareButton, recorderState.isRecording && styles.quickRecordingButton]} onPress={() => void toggleRecording()} disabled={audioBusy || sending} accessibilityLabel={t(recorderState.isRecording ? 'stopRecording' : 'recordVoice')}>{audioBusy ? <ActivityIndicator size="small" color={colors.text} /> : <Ionicons name={recorderState.isRecording ? 'stop' : 'mic-outline'} size={20} color={recorderState.isRecording ? colors.white : colors.text} />}</Pressable>
         <Pressable style={[styles.quickSend, !canSend && styles.quickDisabled]} onPress={() => void send()} disabled={!canSend} accessibilityLabel={t('send')}>{sending ? <ActivityIndicator size="small" color={colors.white} /> : <Ionicons name="arrow-up" size={21} color={colors.white} />}</Pressable>
       </View>
-      <View style={styles.quickMetaRow}>
+      <View style={styles.quickMetaWrap}>
+        {runtimeSelectorVisible ? (
+          <Pressable style={styles.modeChip} onPress={() => setProviderModal(true)}>
+            <Text style={styles.modeChipText}>{agentProvider === 'ica' ? (icaEndpointKind === 'custom' ? t('providerCustom') : icaEndpointKind === 'ollama' ? t('providerOllama') : t('providerIca')) : t('providerBob')}</Text>
+            <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
+          </Pressable>
+        ) : null}
+        {icaReady && icaSelected ? (
+          <Pressable style={styles.modeChip} onPress={() => { setModelSearch(''); setModelModal(true) }}>
+            <Text style={styles.modeChipText}>{icaModel || t('icaModels')}</Text>
+            <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
+          </Pressable>
+        ) : null}
         <Pressable style={styles.modeChip} onPress={() => setModeModal(true)} accessibilityLabel={t('modeAndPermissions')}>
           <Ionicons name="sparkles-outline" size={14} color={colors.accent} />
-          <Text style={styles.modeChipText}>{modeLabel(mode, t)}</Text>
+          <Text style={styles.modeChipText}>{mode === 'agent' || mode === 'general_work' ? 'Mode' : modeLabel(mode, t)}</Text>
           <Text style={styles.permChipText}>
             {taskApproval.autoApprovalEnabled && taskApproval.allowedPermissions.length > 0
               ? t('permStatusAuto')
@@ -365,7 +464,7 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
           <Ionicons name="chevron-up" size={13} color={colors.textMuted} />
         </Pressable>
         <Pressable style={[styles.modeChip, styles.projectChip]} onPress={() => setProjectModal(true)}>{project ? <Ionicons name="folder-outline" size={14} color={colors.accent} /> : <NoProjectIcon size={16} color={colors.accent} />}<Text style={styles.modeChipText} numberOfLines={1}>{project?.name ?? t('noProject')}</Text><Ionicons name="chevron-up" size={13} color={colors.textMuted} /></Pressable>
-        {recorderState.isRecording ? <View style={styles.recordingStatus}><View style={styles.recordingDot} /><Text style={styles.recordingText}>{t('recording')} · {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}</Text></View> : selectedTools > 0 ? <Text style={styles.quickSelectionText}>{t('selectedResources', { count: selectedTools })}</Text> : null}
+        {recorderState.isRecording ? <View style={styles.recordingStatus}><View style={styles.recordingDot} /><Text style={styles.recordingText}>{t('recording')} · {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, '0')}</Text></View> : null}
       </View>
     </View>
 
@@ -393,41 +492,49 @@ function QuickPromptComposer({ projectId, onOpen }: { projectId?: string; onOpen
       </ScrollView>
     </AppModal>
 
+    <AppModal visible={providerModal} title={t(bobSupported ? 'providerTitle' : 'inferenceProviderTitle')} onClose={() => setProviderModal(false)}>
+      <ScrollView showsVerticalScrollIndicator={false}>
+        {bobSupported ? <Pressable style={styles.quickSelectorRow} onPress={() => { setAgentProvider('bob'); setProviderModal(false) }}>
+          <View style={styles.quickSelectorText}><Text style={styles.quickSelectorName}>{t('providerBob')}</Text><Text style={styles.quickSelectorDescription}>{t('providerBobDesc')}</Text></View>
+          {agentProvider === 'bob' ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+        </Pressable> : null}
+        {configuredAgentRuntimes.map((runtime: any) => <Pressable key={runtime.kind} style={styles.quickSelectorRow} onPress={() => { setAgentProvider('ica'); setIcaEndpointKind(runtime.kind); setIcaModel(runtime.defaultModel || runtime.models[0] || ''); setIcaModels(runtime.models); setProviderModal(false) }}>
+          <View style={styles.quickSelectorText}><Text style={styles.quickSelectorName}>{runtime.kind === 'ollama' ? t('providerOllama') : runtime.kind === 'custom' ? t('providerCustom') : t('providerIca')}</Text><Text style={styles.quickSelectorDescription}>{runtime.kind === 'ollama' ? t('providerOllamaDesc') : runtime.kind === 'custom' ? t('providerCustomDesc') : t('providerIcaDesc')}</Text></View>
+          {agentProvider === 'ica' && icaEndpointKind === runtime.kind ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+        </Pressable>)}
+      </ScrollView>
+    </AppModal>
+
+    <AppModal visible={modelModal} title={t('icaModels')} onClose={() => setModelModal(false)}>
+      <View style={styles.quickCatalogSearch}><Ionicons name="search" size={17} color={colors.textMuted} /><TextInput value={modelSearch} onChangeText={setModelSearch} style={styles.quickCatalogSearchInput} placeholder={t('searchModels')} placeholderTextColor={colors.textMuted} autoCapitalize="none" autoCorrect={false} /></View>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingTop: 10 }}>
+        {visibleIcaModels.length === 0 ? <Text style={styles.quickEmpty}>{t('noModelMatch')}</Text> : visibleIcaModels.map(modelId => <Pressable key={modelId} style={styles.quickSelectorRow} onPress={() => { setIcaModel(modelId); setModelModal(false) }}>
+          <View style={styles.quickSelectorText}><Text style={styles.quickSelectorName}>{modelId}</Text></View>
+          {icaModel === modelId ? <Ionicons name="checkmark-circle" color={colors.accent} size={22} /> : null}
+        </Pressable>)}
+      </ScrollView>
+    </AppModal>
+
     <AppModal visible={projectModal} title={t('projects')} onClose={() => setProjectModal(false)}>
       <ScrollView showsVerticalScrollIndicator={false}>
         {[{ id: '', name: t('noProject') } as Project, ...projects].map(item => <Pressable key={item.id || 'none'} style={styles.quickSelectorRow} onPress={() => { setSelectedProjectId(item.id); setProjectModal(false) }}>{!item.id ? <NoProjectIcon size={22} /> : <Ionicons name="folder-outline" size={20} color={colors.textMuted} />}<View style={styles.quickSelectorText}><Text style={styles.quickSelectorName}>{item.name}</Text>{item.description ? <Text style={styles.quickSelectorDescription}>{item.description}</Text> : null}</View>{selectedProjectId === item.id ? <Ionicons name="checkmark-circle" size={22} color={colors.accent} /> : null}</Pressable>)}
       </ScrollView>
     </AppModal>
 
-    <AppModal visible={toolsModal} title={t('attach')} onClose={() => setToolsModal(false)}>
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <Pressable style={styles.quickActionRow} onPress={() => void attachDocuments()}><View style={styles.quickActionIcon}><Ionicons name="document-attach-outline" size={23} color={colors.accent} /></View><Text style={styles.quickActionText}>{t('importFile')}</Text><Ionicons name="chevron-forward" size={18} color={colors.textMuted} /></Pressable>
-        <View style={styles.quickCatalogSearch}><Ionicons name="search" size={17} color={colors.textMuted} /><TextInput value={catalogSearch} onChangeText={setCatalogSearch} style={styles.quickCatalogSearchInput} placeholder={t('searchCatalog')} placeholderTextColor={colors.textMuted} autoCapitalize="none" autoCorrect={false} /></View>
-        <Text style={styles.quickSectionTitle}>{t('plugins')}</Text>
-        {catalog.plugins.length === 0 ? <Text style={styles.quickEmpty}>{t('noPlugins')}</Text> : visiblePlugins.length ? visiblePlugins.map(item => <QuickSelectorRow key={item.id} name={item.name} description={item.description} selected={pluginIds.includes(item.id)} onPress={() => togglePlugin(item.id)} />) : <Text style={styles.quickEmpty}>{t('noPluginMatch')}</Text>}
-        <Text style={styles.quickSectionTitle}>{t('skills')}</Text>
-        {catalog.skills.length === 0 ? <Text style={styles.quickEmpty}>{t('noSkills')}</Text> : visibleSkills.length ? visibleSkills.map(item => <QuickSelectorRow key={item.slug} name={item.name} description={item.description} selected={skillSlugs.includes(item.slug)} onPress={() => toggle(item.slug, skillSlugs, setSkillSlugs)} />) : <Text style={styles.quickEmpty}>{t('noSkillMatch')}</Text>}
-        <Text style={styles.quickSectionTitle}>{t('integrations')}</Text>
-        {catalog.integrations.length === 0 ? <Text style={styles.quickEmpty}>{t('noIntegrations')}</Text> : visibleIntegrations.length ? visibleIntegrations.map(item => {
-          const integrationSkill = `bob-work-${item.id}`
-          const selectable = item.connected && catalog.skills.some(skill => skill.slug === integrationSkill)
-          return <QuickSelectorRow key={item.id} name={item.name} description={item.connected ? t('integrationConnected') : t('integrationDisconnected')} selected={selectable && skillSlugs.includes(integrationSkill)} disabled={!selectable} onPress={() => { if (selectable) toggle(integrationSkill, skillSlugs, setSkillSlugs) }} />
-        }) : <Text style={styles.quickEmpty}>{t('noIntegrationMatch')}</Text>}
-        <Text style={styles.quickSectionTitle}>{t('mcpAndApis')}</Text>
-        {catalog.mcpServers.length === 0 ? <Text style={styles.quickEmpty}>{t('noMcpAndApis')}</Text> : visibleMcpServers.length ? visibleMcpServers.map(item => <QuickSelectorRow key={item.name} name={item.name} description={`${item.transport.toUpperCase()} · ${item.status || t('enabled')}`} selected={mcpNames.includes(item.name)} onPress={() => toggle(item.name, mcpNames, setMcpNames)} />) : <Text style={styles.quickEmpty}>{t('noIntegrationMatch')}</Text>}
-        <Text style={styles.quickSectionTitle}>{t('databases')}</Text>
-        {catalog.dbConnections.length === 0 ? <Text style={styles.quickEmpty}>{t('noDatabases')}</Text> : visibleDbConnections.length ? visibleDbConnections.map(item => <QuickSelectorRow key={item.id} name={item.name} description={item.engine.toUpperCase()} selected={dbNames.includes(item.name)} onPress={() => toggle(item.name, dbNames, setDbNames)} />) : <Text style={styles.quickEmpty}>{t('noIntegrationMatch')}</Text>}
-        <Pressable style={[commonStyles.primaryButton, styles.quickDone]} onPress={() => setToolsModal(false)}><Text style={commonStyles.primaryButtonText}>{t('done')}</Text></Pressable>
-      </ScrollView>
-    </AppModal>
+    <PromptAddMenu
+      visible={toolsModal}
+      capabilities={capabilityOptions}
+      t={t}
+      onClose={() => setToolsModal(false)}
+      onAddFile={() => void attachDocuments()}
+      onAddPhoto={() => void attachImages()}
+      onCamera={() => void captureImage()}
+      onInsertCapability={option => promptEditorRef.current?.insertCapability(option)}
+    />
   </>
 }
 
-function QuickSelectorRow({ name, description, selected, disabled, onPress }: { name: string; description?: string | null; selected: boolean; disabled?: boolean; onPress: () => void }) {
-  return <Pressable style={[styles.quickSelectorRow, disabled && styles.quickDisabled]} onPress={onPress} disabled={disabled}><View style={styles.quickSelectorText}><Text style={styles.quickSelectorName}>{name}</Text>{description ? <Text style={styles.quickSelectorDescription} numberOfLines={2}>{description}</Text> : null}</View><Ionicons name={selected ? 'checkbox' : 'square-outline'} size={22} color={selected ? colors.accent : colors.textMuted} /></Pressable>
-}
-
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   list: { padding: 16, paddingBottom: 90 }, emptyList: { flexGrow: 1 }, row: { flexDirection: 'row', alignItems: 'center', gap: 10 }, grow: { flex: 1, minWidth: 0 }, titleRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   disabledAction: { opacity: .35 },
   chatIcon: { width: 42, height: 42, borderRadius: 13, backgroundColor: colors.accentSoft, alignItems: 'center', justifyContent: 'center' }, chatIconImage: { width: 34, height: 34 }, unreadDot: { position: 'absolute', right: -2, top: -2, width: 11, height: 11, borderRadius: 6, backgroundColor: colors.accent, borderWidth: 2, borderColor: colors.surface },
@@ -436,13 +543,12 @@ const styles = StyleSheet.create({
   projectFilter: { flexDirection: 'row', alignSelf: 'flex-start', gap: 6, margin: 12, marginBottom: 0, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 99, backgroundColor: colors.surfaceRaised }, filterText: { color: colors.textMuted, fontSize: 12, fontWeight: '700' },
   searchRow: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6 }, searchBox: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }, searchInput: { flex: 1, minWidth: 0, color: colors.text, fontSize: 13, paddingVertical: 0 },
   filterScroller: { height: 44, flexGrow: 0, flexShrink: 0 }, filters: { height: 44, alignItems: 'center', paddingHorizontal: 16, gap: 8 }, filterChip: { height: 32, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 16, borderWidth: 1, borderColor: colors.border }, filterChipSelected: { borderColor: colors.accent, backgroundColor: colors.accentSoft }, filterChipText: { color: colors.textMuted, fontSize: 12, fontWeight: '700' }, filterChipTextSelected: { color: colors.accent },
-  loadingMore: { height: 52, justifyContent: 'center' }, syncWarning: { marginHorizontal: 16, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 7, padding: 10, borderRadius: 12, backgroundColor: '#3B2B16' }, syncRetry: { flex: 1, minWidth: 0 }, syncWarningText: { color: colors.warning, fontSize: 11, lineHeight: 16, fontWeight: '700' }, reconnectButton: { minHeight: 30, maxWidth: 112, justifyContent: 'center', paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: colors.warning }, reconnectText: { flexShrink: 1, color: colors.warning, fontSize: 9, fontWeight: '900', textAlign: 'center' },
+  loadingMore: { height: 52, justifyContent: 'center' }, syncWarning: { marginHorizontal: 16, marginTop: 8, flexDirection: 'row', alignItems: 'center', gap: 7, padding: 10, borderRadius: 12, backgroundColor: colors.surfaceRaised }, syncRetry: { flex: 1, minWidth: 0 }, syncWarningText: { color: colors.warning, fontSize: 11, lineHeight: 16, fontWeight: '700' }, reconnectButton: { minHeight: 30, maxWidth: 112, justifyContent: 'center', paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: colors.warning }, reconnectText: { flexShrink: 1, color: colors.warning, fontSize: 9, fontWeight: '900', textAlign: 'center' },
   fieldGap: { marginTop: 16 }, choiceScroller: { height: 42, flexGrow: 0, flexShrink: 0 }, choiceContent: { height: 42, alignItems: 'center' }, choice: { maxWidth: 190, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 13, paddingVertical: 9, borderRadius: 99, borderWidth: 1, borderColor: colors.border }, choiceSelected: { borderColor: colors.accent, backgroundColor: colors.accentSoft }, choiceText: { flexShrink: 1, color: colors.textMuted, fontSize: 13 }, choiceTextSelected: { color: colors.text, fontWeight: '700' }, submit: { marginTop: 22 },
   actionGrid: { flexDirection: 'row', gap: 10, marginTop: 12 }, secondaryAction: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, borderRadius: 13, borderWidth: 1, borderColor: colors.border }, secondaryActionText: { flexShrink: 1, color: colors.text, fontSize: 12, fontWeight: '800' }, deleteAction: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, marginTop: 12 }, deleteActionText: { color: colors.danger, fontWeight: '800' },
   quickComposer: { flexShrink: 0, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface, paddingHorizontal: 10, paddingTop: 8, paddingBottom: 7 },
-  quickPromptRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 7 }, quickSquareButton: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised }, quickRecordingButton: { backgroundColor: colors.danger }, quickSend: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, quickDisabled: { opacity: .42 }, quickPrompt: { flex: 1, minWidth: 0, minHeight: 40, borderRadius: 13, backgroundColor: colors.surfaceRaised, color: colors.text, paddingHorizontal: 11, paddingTop: 10, paddingBottom: 9, fontSize: 14 },
-  quickBadge: { position: 'absolute', right: -4, top: -4, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, quickBadgeText: { color: colors.white, fontSize: 9, fontWeight: '900' },
-  quickMetaRow: { minHeight: 29, flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 5 }, modeChip: { minHeight: 26, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 9, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border }, projectChip: { maxWidth: 150 }, modeChipText: { flexShrink: 1, color: colors.text, fontSize: 10, fontWeight: '800' }, permChipText: { color: colors.textMuted, fontSize: 9, fontWeight: '700' }, quickSelectionText: { flex: 1, color: colors.textMuted, fontSize: 9, textAlign: 'right' }, recordingStatus: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5 }, recordingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.danger }, recordingText: { color: colors.danger, fontSize: 10, fontWeight: '800' },
+  quickPromptRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 7 }, quickSquareButton: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceRaised }, quickRecordingButton: { backgroundColor: colors.danger }, quickSend: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent }, quickDisabled: { opacity: .42 }, quickPrompt: { flex: 1, minWidth: 0, minHeight: 40, overflow: 'hidden', borderRadius: 13, backgroundColor: colors.surfaceRaised },
+  quickMetaWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 7, paddingTop: 8, paddingBottom: 4 }, modeChip: { minHeight: 26, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 9, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border }, projectChip: { maxWidth: 150 }, modeChipText: { flexShrink: 1, color: colors.text, fontSize: 10, fontWeight: '800' }, permChipText: { color: colors.textMuted, fontSize: 9, fontWeight: '700' }, quickSelectionText: { color: colors.textMuted, fontSize: 9, marginLeft: 'auto' }, recordingStatus: { flexDirection: 'row', alignItems: 'center', gap: 5, marginLeft: 'auto' }, recordingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.danger }, recordingText: { color: colors.danger, fontSize: 10, fontWeight: '800' },
   quickAttachmentScroller: { height: 34, flexGrow: 0, flexShrink: 0 }, quickAttachments: { height: 34, alignItems: 'flex-start', gap: 6, paddingBottom: 6 }, quickAttachment: { maxWidth: 210, minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 8, borderRadius: 9, backgroundColor: colors.background }, quickAttachmentName: { maxWidth: 150, color: colors.text, fontSize: 10 },
   quickActionRow: { minHeight: 62, flexDirection: 'row', alignItems: 'center', gap: 11, borderBottomWidth: 1, borderBottomColor: colors.border }, quickActionIcon: { width: 40, height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentSoft }, quickActionText: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '800' }, quickCatalogSearch: { minHeight: 42, marginTop: 13, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surfaceRaised }, quickCatalogSearchInput: { flex: 1, minWidth: 0, color: colors.text, fontSize: 13, paddingVertical: 8 },
   quickSectionTitle: { marginTop: 15, marginBottom: 3, color: colors.textMuted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .7 }, quickSelectorRow: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border }, quickSelectorText: { flex: 1, minWidth: 0 }, quickSelectorName: { color: colors.text, fontSize: 13, fontWeight: '800' }, quickSelectorDescription: { color: colors.textMuted, fontSize: 10, lineHeight: 15, marginTop: 3 }, quickEmpty: { color: colors.textMuted, fontSize: 12, paddingVertical: 9 }, quickDone: { marginTop: 18 },

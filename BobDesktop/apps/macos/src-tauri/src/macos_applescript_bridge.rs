@@ -88,10 +88,7 @@ pub fn socket_path_string() -> String {
 /// not whichever Bob Work last wrote `~/.bob/settings/mcp.json`.
 pub fn identity_env_pairs() -> Vec<(String, String)> {
     let mut pairs = crate::app_identity::runtime_identity_env();
-    pairs.push((
-        "BOB_WORK_APPLESCRIPT_SOCKET".into(),
-        socket_path_string(),
-    ));
+    pairs.push(("BOB_WORK_APPLESCRIPT_SOCKET".into(), socket_path_string()));
     pairs
 }
 
@@ -114,23 +111,6 @@ fn run_chrome_automation_on_main_thread(app: &AppHandle, ask_user: bool) -> Resu
 /// Explicit UI action: may show the macOS Automation consent sheet.
 pub fn request_chrome_automation_on_main_thread(app: &AppHandle) -> Result<(), String> {
     run_chrome_automation_on_main_thread(app, true)
-}
-
-/// Status / Recheck only — never prompts TCC (ask_user = false).
-pub fn probe_chrome_automation_on_main_thread(
-    app: &AppHandle,
-    app_name: &str,
-) -> (String, String) {
-    if !std::path::Path::new("/Applications/Google Chrome.app").exists() {
-        return (
-            "chrome_missing".into(),
-            "Installez Google Chrome pour utiliser le contrôle navigateur.".into(),
-        );
-    }
-    crate::macos_permissions::classify_chrome_automation(
-        app_name,
-        run_chrome_automation_on_main_thread(app, false),
-    )
 }
 
 /// Start the bridge once (idempotent). Safe to call from Tauri setup.
@@ -649,30 +629,6 @@ fn run_screencapture(request: &BridgeRequest) -> Result<String, String> {
     Ok(output.to_string())
 }
 
-/// Apple Event to System Events from the GUI main thread so Accessibility /
-/// Automation lists the running app, not a background helper.
-pub fn probe_system_events_on_main_thread(app: &AppHandle) -> String {
-    let script =
-        r#"tell application "System Events" to get name of first process whose frontmost is true"#
-            .to_string();
-    match run_applescript_on_main_thread(app, script, true) {
-        Ok(_) => "granted".into(),
-        Err(message) => {
-            let lower = message.to_ascii_lowercase();
-            if lower.contains("not allowed")
-                || lower.contains("not authorized")
-                || lower.contains("autorisation")
-                || lower.contains("(-1719)")
-                || lower.contains("1002")
-            {
-                "denied".into()
-            } else {
-                "unknown".into()
-            }
-        }
-    }
-}
-
 fn run_applescript_on_main_thread(
     app: &AppHandle,
     script: String,
@@ -702,7 +658,9 @@ fn run_applescript_on_main_thread(
 
 #[cfg(test)]
 mod tests {
-    use super::{computer_action_requires_approval, identity_env_pairs, socket_file_name_for_bundle};
+    use super::{
+        computer_action_requires_approval, identity_env_pairs, socket_file_name_for_bundle,
+    };
 
     #[test]
     fn test_bundle_does_not_share_production_applescript_socket() {

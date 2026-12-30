@@ -1,0 +1,63 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{font:13px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:light dark}*{box-sizing:border-box}body{margin:0;padding:16px;color:light-dark(#242424,#eee);background:light-dark(#fff,#202022)}header{display:flex;align-items:center;gap:12px;margin-bottom:14px}header strong{flex:1;font-size:14px}button,input{font:inherit;border:1px solid light-dark(#ddd,#555);border-radius:8px;padding:8px 10px;background:transparent;color:inherit}button{cursor:pointer}button:disabled{opacity:.5}input{width:100%;margin-bottom:8px}ul{list-style:none;padding:0;margin:0;max-height:480px;overflow:auto}li{padding:12px 0;border-bottom:1px solid light-dark(#eee,#383838)}li strong{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:500}.url{font-size:11px;opacity:.6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:5px}.location{font-size:10px;opacity:.5;margin-top:5px}#status{font-size:12px;opacity:.65;padding:8px 0}#error{color:light-dark(#ad2929,#ff9d9d);white-space:pre-wrap;font-size:12px}footer{font-size:10px;opacity:.5;margin-top:10px}
+</style></head><body>
+<header><strong id="count">Onglets Chrome</strong><button id="refresh" disabled>Actualiser</button></header>
+<input id="filter" type="search" aria-label="Filtrer les onglets" placeholder="Filtrer par titre ou adresse…">
+<div id="status" role="status">Connexion à Bob Work…</div><div id="error" role="alert"></div><ul id="tabs"></ul>
+<footer>Lecture seule · Google Chrome sur ce Mac</footer>
+<script>
+(() => {
+  let tabs = [], initialized = false, sequence = 0;
+  const pending = new Map();
+  const byId = id => document.getElementById(id);
+  const notify = (method, params) => window.parent.postMessage({jsonrpc:'2.0',method,params}, '*');
+  const request = (method, params) => new Promise((resolve,reject) => {
+    const id = ++sequence;
+    const timer = setTimeout(() => {pending.delete(id);reject(new Error('Le serveur MCP ne répond pas.'));},20000);
+    pending.set(id,{resolve,reject,timer});window.parent.postMessage({jsonrpc:'2.0',id,method,params}, '*');
+  });
+  function theme(context) { if(context?.theme)document.documentElement.style.colorScheme=context.theme; }
+  function render() {
+    const query = byId('filter').value.toLocaleLowerCase();
+    const visible = tabs.filter(tab => `${tab.title} ${tab.url}`.toLocaleLowerCase().includes(query));
+    byId('count').textContent = `${tabs.length} onglet${tabs.length===1?'':'s'} Chrome`;
+    byId('status').textContent = visible.length ? `${visible.length} affiché${visible.length===1?'':'s'}` : 'Aucun onglet correspondant';
+    byId('tabs').replaceChildren(...visible.map(tab => {
+      const item=document.createElement('li'),title=document.createElement('strong'),url=document.createElement('div'),location=document.createElement('div');
+      title.textContent=tab.title||'Sans titre';url.textContent=tab.url||'';url.className='url';location.className='location';location.textContent=`Fenêtre ${tab.windowIndex} · Onglet ${tab.tabIndex}`;
+      item.append(title,url,location);return item;
+    }));
+  }
+  function result(value) {
+    let payload = value.structuredContent;
+    if (!payload) { try{payload=JSON.parse(value.content?.find(item=>item.type==='text')?.text||'{}');}catch{} }
+    if(value.isError || payload?.ok===false)throw new Error(payload?.error||payload?.message||value.content?.[0]?.text||'Lecture de Chrome impossible');
+    if(!Array.isArray(payload?.tabs))throw new Error('La liste des onglets est absente du résultat MCP.');
+    tabs=payload.tabs;byId('error').textContent='';render();byId('refresh').disabled=false;
+  }
+  window.addEventListener('message', event => {
+    if(event.source!==window.parent || event.data?.jsonrpc!=='2.0')return;
+    const message=event.data;
+    if(pending.has(message.id)){
+      const entry=pending.get(message.id);pending.delete(message.id);clearTimeout(entry.timer);
+      if(message.error)entry.reject(new Error(message.error.message));else entry.resolve(message.result);return;
+    }
+    if(message.method==='ui/notifications/tool-result'){
+      try{result(message.params);}catch(error){byId('error').textContent=error.message;byId('status').textContent='';byId('refresh').disabled=false;}
+    }else if(message.method==='ui/notifications/host-context-changed')theme(message.params);
+    else if(message.method==='ui/resource-teardown' && message.id!==undefined)window.parent.postMessage({jsonrpc:'2.0',id:message.id,result:{}},'*');
+  });
+  byId('filter').addEventListener('input',render);
+  byId('refresh').addEventListener('click',async()=>{
+    byId('refresh').disabled=true;byId('status').textContent='Actualisation…';byId('error').textContent='';
+    try{result(await request('tools/call',{name:'chrome_list_tabs',arguments:{}}));}
+    catch(error){byId('error').textContent=error.message;byId('status').textContent='';}
+    finally{byId('refresh').disabled=false;}
+  });
+  request('ui/initialize',{protocolVersion:'2026-01-26',appInfo:{name:'Bob Chrome Tabs',version:'1.0.0'},appCapabilities:{availableDisplayModes:['inline']}}).then(value=>{
+    theme(value.hostContext);initialized=true;notify('ui/notifications/initialized',{});
+    new ResizeObserver(()=>notify('ui/notifications/size-changed',{height:document.body.scrollHeight})).observe(document.body);
+  }).catch(error=>{byId('error').textContent=error.message;});
+})();
+</script></body></html>

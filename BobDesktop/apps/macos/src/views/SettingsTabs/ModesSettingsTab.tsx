@@ -1,32 +1,56 @@
 
 
-import { Suspense, lazy } from 'react'
-import { open as openUrl } from '@tauri-apps/plugin-shell'
-import { open as chooseFile, save as chooseSavePath } from '@tauri-apps/plugin-dialog'
-import { relaunch } from '@tauri-apps/plugin-process'
-import { useNavigate } from 'react-router-dom'
-import { importConversations, exportConversations, openDataDir, exportDiagnostics, purgeAppCache, createDatabaseBackup, restoreDatabaseBackup, requestNotificationAuthorization, openMacosPrivacyPane, requestVoiceDictationPermission, requestMicrophonePermission, requestChromeAutomationPermission, requestAccessibilityPermission } from '../../lib/ipc'
 import { useT } from '../../i18n'
-import { UsageMeter } from '../../components/UsageMeter/UsageMeter'
-import { LoadErrorBanner } from '../../components/LoadErrorBanner'
 import ModesView from '../ModesView'
-import { useAppDialog } from '../../components/AppDialog'
-import { errorMessage } from '../../lib/errorMessage'
-import { Heading, Card, SectionLoader, SettingsFields, ToggleRow, SelectRow, NumberRow, StatusRow, authenticationLabel, chromeAutomationLabel, computerUseAccessibilityLabel } from './SettingsShared'
+import { Heading } from './SettingsShared'
+import { releaseInferenceSources, releaseSupportsAgent } from '../../lib/releaseAgentSupport'
+import { AGNO_MODE_CARDS } from '../../lib/agnoModes'
 
-const BobalyticsPanel = lazy(() => import('../BobalyticsPanel'))
-  
-
-export default function ModesSettingsTab(props: any) {
-  const { t, settings, change, settingsError, updateInfo, updateBusy, checkUpdate, installUpdate, notificationBundleHint, usageLoading, usage, profileLoading, installationFound, installationLabel, authReady, authMethod, profile, authSnapshot, sessionKeyStatus, install, refreshProfile, apiKey, setApiKey, saveKey, bobExtrasReady, grantsLoading, grants, grantsError, revokeGrant, mcpEnabled, subagentsEnabled, computerUseEnabled, chromeControlEnabled, sandboxMode, chromeLoading, chromeStatus, chromeError, refreshChromeStatus, chromeTools, computerUseLoading, computerUseStatus, computerUseError, refreshComputerUseStatus, computerUseTools, exportFormat, setExportFormat, databaseBackups, setStatus, setDatabaseBackups, showTransientStatus } = props
-  const dialog = useAppDialog()
-  const navigate = useNavigate()
-  const loadingLabel = t('common.loading')
+export default function ModesSettingsTab(_props: any) {
+  const t = useT()
+  const bobSupported = releaseSupportsAgent('bob')
+  const inferenceSources = releaseInferenceSources()
 
   return (
     <>
-      <Heading title={t('modes.title')} description={t('settings.modesDesc')} />
-          <ModesView embedded />
+      <Heading title={t('settings.tabModes')} description={t('settings.modesDesc')} />
+
+      {bobSupported && <section className="mode-family-section" aria-labelledby="bob-mode-family-title">
+        <div className="mode-family-heading">
+          <div>
+            <h2 id="bob-mode-family-title">{t('modes.bobTitle')}</h2>
+            <p>{t('modes.bobDescription')}</p>
+          </div>
+          <span className="mode-family-runtime">IBM Bob Shell</span>
+        </div>
+        <ModesView embedded />
+      </section>}
+
+      {inferenceSources.length > 0 && <section className="mode-family-section" aria-labelledby="agno-mode-family-title">
+        <div className="mode-family-heading">
+          <div>
+            <h2 id="agno-mode-family-title">{t('modes.agnoTitle')}</h2>
+            <p>{t('modes.agnoDescription')}</p>
+          </div>
+          <span className="mode-family-runtime">{inferenceSources.map(source => source === 'custom' ? 'API' : source === 'ollama' ? 'Ollama' : 'ICA').join(' · ')}</span>
+        </div>
+        <div className="modes-grid">
+          {AGNO_MODE_CARDS.map(mode => (
+            <div className="mode-card" key={mode.slug}>
+              <div className="mode-card-main">
+                <strong>{t(`modes.agno_${mode.slug}`)}</strong>
+                <p>{t(`modes.agno_${mode.slug}Desc`)}</p>
+                <div className="mode-card-meta">
+                  <span className="skill-builtin-badge">Agno</span>
+                  {mode.groups.map(group => (
+                    <span key={group} className="mode-group-chip">{group}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>}
     </>
   )
 }

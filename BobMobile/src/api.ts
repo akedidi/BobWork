@@ -1,8 +1,13 @@
-import type { Approval, ArtifactPage, BobSlashCommand, BobTask, Bootstrap, Catalog, Connection, Conversation, ConversationItem, MessagePage, ModeOption, Project, ProjectMutationInput, PromptAttachment, RemoteArtifact, Schedule, ScheduleInput, ScheduleRun, StartSessionResult, SyncSnapshot, TaskDetail, UsageStatus } from './types'
+import type { RemoteBobStatus, BobOperation } from './bob/remote'
+import type { RestoreView } from './bob/features'
+import type { WorkSnapshot } from './remote/work'
+import type { Approval, ArtifactPage, BobSlashCommand, BobTask, Bootstrap, Catalog, Connection, Conversation, ConversationItem, IcaRuntime, MessagePage, ModeOption, Project, ProjectMutationInput, PromptAttachment, RemoteArtifact, Schedule, ScheduleInput, ScheduleRun, StartSessionResult, SyncSnapshot, TaskDetail, UsageStatus } from './types'
 
 export class ApiError extends Error {
-  constructor(message: string, public status?: number) {
+  status?: number
+  constructor(message: string, status?: number) {
     super(message)
+    this.status = status
   }
 }
 
@@ -75,6 +80,7 @@ export async function refreshConnectionFromServer(current: Connection, timeoutMs
 
 export function parseConnectionLink(value: string): Connection {
   const candidate = value.trim()
+  if (candidate.length > 12_000 || /[\r\n\x00]/.test(candidate) || (/^[a-z][a-z0-9+.-]*:/i.test(candidate) && !/^https?:\/\//i.test(candidate))) throw new ApiError('invalid-link')
   const withProtocol = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`
   let url: URL
   try {
@@ -83,8 +89,12 @@ export function parseConnectionLink(value: string): Connection {
     throw new ApiError('invalid-link')
   }
   const fragment = new URLSearchParams(url.hash.replace(/^#/, ''))
+  const host = url.hostname.toLowerCase()
+  const local = host === 'localhost' || host === '[::1]' || host.endsWith('.local') || /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+  if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && local))) throw new ApiError('invalid-link')
   const accessToken = fragment.get('token') ?? fragment.get('key') ?? ''
   if (!accessToken) throw new ApiError('missing-token')
+  if (accessToken.length > 8192 || /[\r\n\x00]/.test(accessToken)) throw new ApiError('invalid-link')
   url.hash = ''
   url.search = ''
   url.pathname = url.pathname.replace(/\/+$/, '')
@@ -92,10 +102,12 @@ export function parseConnectionLink(value: string): Connection {
 }
 
 export class BobApi {
+  private connection: Connection
+  private onConnectionFailure?: (error: ApiError) => void
   constructor(
-    private connection: Connection,
-    private onConnectionFailure?: (error: ApiError) => void,
-  ) {}
+    connection: Connection,
+    onConnectionFailure?: (error: ApiError) => void,
+  ) { this.connection = connection; this.onConnectionFailure = onConnectionFailure }
 
   private async request<T>(path: string, init: RequestInit = {}, timeoutMs = API_REQUEST_TIMEOUT_MS): Promise<T> {
     const controller = new AbortController()
@@ -133,6 +145,20 @@ export class BobApi {
     }
   }
 
+  workCapabilities = () => this.request<{ protocolVersion: number; desktopId: string; durableReceipts: boolean }>('/work/capabilities')
+  submitWork = (id: string, input: { prompt: string; mode: 'agent' | 'ask' | 'plan'; resumeOf?: string }) => this.request<WorkSnapshot>(`/work/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(input) })
+  workStatus = (id: string) => this.request<WorkSnapshot>(`/work/${encodeURIComponent(id)}`)
+  bobFeatures = (checkUpdates = false) => this.request<RemoteBobStatus>(`/bob/features?checkUpdates=${checkUpdates}`, {}, 45000)
+  bobOperation = (id: string) => this.request<BobOperation>(`/bob/operations/${encodeURIComponent(id)}`)
+  bobInstallation = (input: { requestId: string; action: 'install' | 'rollback'; version?: string }) => this.request<{ operationId: string }>('/bob/installation', { method: 'POST', body: JSON.stringify(input) })
+  bobAuthentication = (input: { requestId: string; action: 'connect' | 'disconnect' | 'cancel' }) => this.request<{ operationId: string }>('/bob/auth', { method: 'POST', body: JSON.stringify(input) })
+  bobReviewOptions = (id: string) => this.request<{ references: string[]; defaultReference: string }>(`/conversations/${encodeURIComponent(id)}/bob/review-options`)
+  bobReview = (id: string, input: { requestId: string; reference: string; includeUncommitted: boolean }) => this.request<{ operationId: string }>(`/conversations/${encodeURIComponent(id)}/bob/review`, { method: 'POST', body: JSON.stringify(input) })
+  bobRestoreTargets = (id: string) => this.request<{ targets: string[] }>(`/conversations/${encodeURIComponent(id)}/bob/restore-targets`)
+  bobRestorePreview = (id: string, messageId: string) => this.request<RestoreView>(`/conversations/${encodeURIComponent(id)}/bob/restore-preview`, { method: 'POST', body: JSON.stringify({ messageId }) })
+  bobRestore = (id: string, planId: string) => this.request<{ draft?: string }>(`/conversations/${encodeURIComponent(id)}/bob/restore`, { method: 'POST', body: JSON.stringify({ planId }) })
+  bobSessionState = (taskId: string) => this.request<{ active: boolean; mode?: string; questions: { id: string; question: string; options: string[] }[] }>(`/tasks/${encodeURIComponent(taskId)}/bob-session`)
+  bobSession = (taskId: string, input: { mode?: string; requestId?: string; text?: string }) => this.request<{ accepted: boolean }>(`/tasks/${encodeURIComponent(taskId)}/bob-session`, { method: 'POST', body: JSON.stringify(input) }, 15000)
   health = (timeoutMs = API_REQUEST_TIMEOUT_MS) => this.request<{ status: string; apiVersion: string; bobAvailable: boolean; remoteControl?: RemoteConnectionInfo }>('/health', {}, timeoutMs)
   remoteConnection = (timeoutMs = API_REQUEST_TIMEOUT_MS) => this.request<RemoteConnectionInfo>('/connection', {}, timeoutMs)
   usage = (timeoutMs = API_REQUEST_TIMEOUT_MS) => this.request<UsageStatus>('/usage', {}, timeoutMs)
@@ -144,11 +170,18 @@ export class BobApi {
       '/settings/execution-mode',
       { method: 'PATCH', body: JSON.stringify({ sandboxMode }) },
     )
+  updateAgentRuntime = (input: {
+    agentProvider?: 'bob' | 'ica' | string
+    icaEndpointKind?: 'ica' | 'ollama' | 'custom' | string
+    icaDefaultModel?: string
+    icaReasoningEffort?: 'low' | 'medium' | 'high' | string
+  }) => this.request<{ ica: IcaRuntime }>('/settings/agent-runtime', { method: 'PATCH', body: JSON.stringify(input) })
   bootstrap = async (timeoutMs = API_REQUEST_TIMEOUT_MS) => {
     const bootstrap = await this.request<Bootstrap>('/bootstrap', {}, timeoutMs)
     return {
       ...bootstrap,
       settings: { ...bootstrap.settings, defaultMode: canonicalMode(bootstrap.settings.defaultMode) },
+      ica: bootstrap.ica,
     }
   }
   sync = async (timeoutMs = API_REQUEST_TIMEOUT_MS): Promise<SyncSnapshot> => {
@@ -221,6 +254,10 @@ export class BobApi {
     attachments: PromptAttachment[]
     resumeTaskId?: string
     taskApproval?: { autoApprovalEnabled: boolean; allowedPermissions: string[] }
+    agentProvider?: 'bob' | 'ica' | string
+    icaEndpointKind?: 'ica' | 'ollama' | 'custom' | string
+    icaModel?: string
+    icaReasoningEffort?: 'low' | 'medium' | 'high' | string
   }) =>
     this.request<{ session: StartSessionResult }>(`/conversations/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
@@ -240,6 +277,10 @@ export class BobApi {
     dbNames: string[]
     attachments: PromptAttachment[]
     taskApproval?: { autoApprovalEnabled: boolean; allowedPermissions: string[] }
+    agentProvider?: 'bob' | 'ica' | string
+    icaEndpointKind?: 'ica' | 'ollama' | 'custom' | string
+    icaModel?: string
+    icaReasoningEffort?: 'low' | 'medium' | 'high' | string
   }) =>
     this.request<{ session: StartSessionResult }>(`/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/resend`, {
       method: 'POST',
@@ -255,6 +296,7 @@ export class BobApi {
       ...catalog,
       mcpServers: catalog.mcpServers ?? [],
       dbConnections: catalog.dbConnections ?? [],
+      capabilities: catalog.capabilities ?? [],
     }
   }
   updatePlugin = (id: string, input: { enabled?: boolean; favorite?: boolean }) =>
@@ -326,12 +368,13 @@ export class BobApi {
 }
 
 function projectPayload(input: ProjectMutationInput) {
+  const { allowedPlugins, allowedIntegrations, ...project } = input
   return {
-    ...input,
-    pluginIds: input.allowedPlugins.filter(value => !value.startsWith('skill:')),
-    skillSlugs: input.allowedPlugins.filter(value => value.startsWith('skill:')).map(value => value.slice(6)),
-    integrationIds: input.allowedIntegrations,
-    allowedPlugins: undefined,
-    allowedIntegrations: undefined,
+    ...project,
+    ...(allowedPlugins ? {
+      pluginIds: allowedPlugins.filter(value => !value.startsWith('skill:')),
+      skillSlugs: allowedPlugins.filter(value => value.startsWith('skill:')).map(value => value.slice(6)),
+    } : {}),
+    ...(allowedIntegrations ? { integrationIds: allowedIntegrations } : {}),
   }
 }

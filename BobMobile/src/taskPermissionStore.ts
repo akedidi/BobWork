@@ -53,10 +53,10 @@ export async function hydrateTaskPermissionStore(): Promise<void> {
 }
 
 export function getTaskApprovalSnapshot(): TaskApprovalSettings {
-  return {
-    autoApprovalEnabled: state.autoApprovalEnabled,
-    allowedPermissions: [...state.allowedPermissions],
-  }
+  // useSyncExternalStore requires referentially stable snapshots while the
+  // store has not changed. Every mutator replaces `state`, so returning the
+  // current immutable snapshot is both safe and prevents a render loop.
+  return state
 }
 
 export function subscribeTaskPermissions(listener: () => void): () => void {

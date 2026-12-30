@@ -22,6 +22,14 @@ const expectedBundleName =
   || productName
 const cargoToml = readFileSync(join(tauriDir, 'Cargo.toml'), 'utf8')
 const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
+const rawAgentSupport = (process.env.BOB_WORK_AGENT_SUPPORT || process.env.VITE_BOB_AGENT_SUPPORT || 'all').trim().toLowerCase()
+const supportedAgentSources = ['bob', 'ica', 'ollama', 'custom']
+const agentSupport = rawAgentSupport === 'all'
+  ? supportedAgentSources
+  : rawAgentSupport.split(',').map(value => value.trim()).filter(Boolean)
+if (agentSupport.length === 0 || agentSupport.some(value => !supportedAgentSources.includes(value))) {
+  throw new Error('Invalid BOB_WORK_AGENT_SUPPORT while certifying the release')
+}
 
 if (!cargoVersion || packageVersion !== cargoVersion || packageVersion !== expectedVersion) {
   throw new Error(`Release versions differ: package=${packageVersion}, Cargo=${cargoVersion}, Tauri=${expectedVersion}`)
@@ -123,6 +131,7 @@ const manifest = {
   product: tauriConfig.productName,
   version: packageVersion,
   identifier: tauriConfig.identifier,
+  agentSupport,
   generatedAt: new Date().toISOString(),
   bundle: basename(bundle),
   executableSha256: sha256(executable),

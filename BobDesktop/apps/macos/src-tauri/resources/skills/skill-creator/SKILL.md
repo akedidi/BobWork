@@ -7,7 +7,7 @@ user-invocable: true
 
 # Skill Creator (Bob Work)
 
-Help the user **create, edit, or import** a **personal Bob Work skill**. A skill is local markdown instructions — **not** an agentic plugin (no MCP/CLI/binary required in the bundle).
+Help the user **create, edit, or import** a **personal Bob Work skill**. A skill is local instructions with optional supporting `scripts/`, `references/`, and `assets/` — **not** an independently registered agentic plugin.
 
 ## When to use this skill
 
@@ -15,13 +15,13 @@ Help the user **create, edit, or import** a **personal Bob Work skill**. A skill
 - Edit: "edit the skill", "update SKILL.md", "improve the skill", "fix the skill"
 - Import: "import a skill from GitHub", "pull a SKILL.md from a repo"
 
-If the user needs **executable tools** (CLI, MCP, scripts, plugin manifest), route them to **plugin-creator** (`@skill:plugin-creator`) — not this skill.
+If the user needs an independently exposed CLI, MCP, executable entrypoint, permissions, runtime registration, or plugin manifest, route them to **plugin-creator** (`@skill:plugin-creator`). A deterministic helper used only by the skill may remain under the skill's own `scripts/` folder.
 
 ## Terminology (mandatory in user-facing replies)
 
 | Product | Files | UI |
 |---------|-------|----|
-| **Skill** | `SKILL.md` only under `~/.bob/skills/<slug>/` | **Skills** |
+| **Skill** | `SKILL.md` plus optional supporting `scripts/`, `references/`, and `assets/` under `~/.bob/skills/<slug>/` | **Skills** |
 | **Plugin** | Same folder **plus** `.bob-work-plugin.json` | **Plugins** |
 
 The shared path `~/.bob/skills/` is a storage location for bundles — it does not mean every folder there is a skill. If the user asks why you created a skill vs a plugin, answer in their language without rewriting files.
@@ -86,8 +86,10 @@ user-invocable: true
 1. **Clarify** (briefly): goal, when to use, inputs/outputs, deliverable format — not skill authoring language.
 2. **Propose** a slug and description; confirm with the user if ambiguous.
 3. **Check** the slug does not already exist (read the target folder).
-4. **Write** `SKILL.md` at the correct path — **English body** + `## Language` section.
-5. **Confirm** the absolute path and ask the user to refresh **Extensions → Skills**.
+4. **Inventory supporting files**: decide whether reliable execution needs a deterministic helper, focused reference, or output asset. Do not create empty placeholder directories.
+5. **Write** `SKILL.md` at the correct path — **English body** + `## Language` section — and create every supporting file it references.
+6. **Verify** each referenced path. Run new or changed scripts with representative safe input; fix failures before announcing success.
+7. **Confirm** the absolute path and ask the user to refresh **Extensions → Skills**.
 
 ## Edit workflow
 
@@ -96,7 +98,8 @@ user-invocable: true
 3. **Preserve** what works; change only what the user asked for.
 4. When rewriting substantial content, **convert instructions to English** if they are in another language; keep the `## Language` output rules.
 5. **Never** add built-in or plugin markers on a personal skill.
-6. Announce changes and remind the user to refresh Skills if needed.
+6. Preserve and update useful supporting files. Remove a helper only when the updated skill no longer references or needs it.
+7. Run changed scripts, then announce changes and remind the user to refresh Skills if needed.
 
 ## Import from GitHub / SKILL.md
 
@@ -107,12 +110,14 @@ user-invocable: true
 5. Keep license / attribution at the bottom of the body when present in the source.
 6. **Do not overwrite** an existing skill without confirmation.
 7. Write under `~/.bob/skills/<slug>/` without plugin/built-in markers.
+8. Import supporting `scripts/`, `references/`, and `assets/` that the adapted SKILL.md actually uses; verify their relative links and run imported scripts when safe.
 
 ## Forbidden
 
 - Creating a second folder or parallel `agentic-*` slug for a simple skill.
 - Placing a personal skill in `~/.agents/skills/` (Bob Work reads that location but it is not the Bob personal creation channel).
 - Confusing skill and plugin: no `.bob-work-plugin.json` here.
+- Referencing a helper file that was not copied into the skill bundle, or leaving TODO-only utility scripts.
 - Authoring skill instructions in French, Spanish, or any non-English language (output localization handles user-facing language).
 
 ## Success message
@@ -122,5 +127,6 @@ Success **only** if all of the following are true:
 1. `~/.bob/skills/<slug>/SKILL.md` exists and is readable
 2. The folder has **no** `.bob-work-plugin.json`, `.bob-work-plugin-id`, or `.bob-work-builtin`
 3. You re-read the path after writing (do not claim success from intent alone)
+4. Every file referenced by `SKILL.md` exists; new or changed scripts were run successfully
 
 Then state the exact path and: "Refresh **Extensions → Skills** to see it." If you accidentally wrote plugin markers, remove them or route the user to **plugin-creator** — a skill with those markers will not appear under Skills.

@@ -126,13 +126,6 @@ impl IntegrationMcpService {
             .any(|server| server.name == name)
     }
 
-    pub fn is_enabled(&self, name: &str) -> bool {
-        WorkspaceService::new()
-            .list_mcp_servers()
-            .into_iter()
-            .any(|server| server.name == name && server.enabled)
-    }
-
     pub fn save_api_connection(
         &self,
         bob_path: &str,

@@ -6,6 +6,7 @@ import {
   isIbmCatalogPlugin,
   isIbmProductPlugin,
   isIbmProfessionPlugin,
+  isIcaPlugin,
 } from './usePlugins'
 
 function plugin(
@@ -67,6 +68,17 @@ describe('IBM catalog classification', () => {
       manifest: { builtin: true, slug: 'bob-work-ibm-pursuit' },
     }))).toBe(false)
   })
+
+  it('does not treat ICA SKILL.md packs as plugins', () => {
+    const pptx = plugin({
+      id: 'builtin-ica-pptx-ibm',
+      name: 'PowerPoint IBM',
+      manifest: { builtin: true, productFamily: 'ICA', vendor: 'IBM Consulting Advantage', runtimeFamily: 'ica' },
+    })
+    expect(isIcaPlugin(pptx)).toBe(true)
+    expect(isIbmProductPlugin(pptx)).toBe(false)
+    expect(isIbmCatalogPlugin(pptx)).toBe(false)
+  })
 })
 
 describe('hideBuiltinShadows', () => {
@@ -76,6 +88,18 @@ describe('hideBuiltinShadows', () => {
       plugin({ id: 'agentic-docling', name: 'Docling', manifest: { slug: 'docling', agentic: true } }),
     ])
     expect(visible.map(item => item.id)).toEqual(['builtin-docling'])
+  })
+
+  it('hides leftover ICA plugin rows because those packs are skills', () => {
+    const visible = hideBuiltinShadows([
+      plugin({ id: 'mine', name: 'Perso' }),
+      plugin({
+        id: 'builtin-ica-pptx-ibm',
+        name: 'PowerPoint IBM',
+        manifest: { builtin: true, productFamily: 'ICA' },
+      }),
+    ])
+    expect(visible.map(item => item.id)).toEqual(['mine'])
   })
 })
 
@@ -92,5 +116,19 @@ describe('groupPluginsForDisplay', () => {
     expect(sections[1].plugins.map(item => item.id)).toEqual(['builtin-ibm-agentic-designer'])
     expect(sections[2].plugins.map(item => item.id)).toEqual(['builtin-docling'])
     expect(sections[3].plugins.map(item => item.id)).toEqual(['builtin-documents'])
+  })
+
+  it('does not put ICA SKILL.md packs in the plugin catalog', () => {
+    const sections = groupPluginsForDisplay([
+      plugin({ id: 'mine', name: 'Perso' }),
+      plugin({
+        id: 'builtin-ica-pptx-ibm',
+        name: 'PowerPoint IBM',
+        manifest: { builtin: true, productFamily: 'ICA', vendor: 'IBM Consulting Advantage' },
+      }),
+      plugin({ id: 'builtin-docling', name: 'Docling', manifest: { builtin: true, slug: 'bob-work-docling' } }),
+    ])
+    expect(sections.map(section => section.id)).toEqual(['personal', 'ibm'])
+    expect(sections.flatMap(section => section.plugins.map(item => item.id))).not.toContain('builtin-ica-pptx-ibm')
   })
 })

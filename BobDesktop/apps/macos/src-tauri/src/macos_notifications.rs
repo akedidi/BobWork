@@ -71,6 +71,8 @@ impl From<UNAuthorizationStatus> for AuthState {
 pub struct NotificationOpen {
     pub conversation_id: Option<String>,
     pub task_id: Option<String>,
+    #[serde(default)]
+    pub route: Option<String>,
 }
 
 type OpenHandler = Box<dyn Fn(NotificationOpen) + Send + Sync>;
@@ -158,6 +160,16 @@ pub fn send(
     conversation_id: Option<&str>,
     task_id: Option<&str>,
 ) -> Result<(), String> {
+    send_with_route(title, body, conversation_id, task_id, None)
+}
+
+pub fn send_with_route(
+    title: &str,
+    body: &str,
+    conversation_id: Option<&str>,
+    task_id: Option<&str>,
+    route: Option<&str>,
+) -> Result<(), String> {
     require_app_bundle()?;
     // A completion event can arrive immediately after startup, before the
     // best-effort permission request has completed. Resolve that race here so
@@ -199,7 +211,10 @@ pub fn send(
         content.setUserInfo((&*user_info).cast_unchecked());
     }
 
-    let id_ns = NSString::from_str(&notification_identifier(conversation_id, task_id));
+    let identifier = if route == Some("/moves") {
+        format!("{}route:/moves|||{}",crate::app_identity::notification_id_prefix(),monotonic_nanos())
+    } else { notification_identifier(conversation_id, task_id) };
+    let id_ns = NSString::from_str(&identifier);
     let request =
         UNNotificationRequest::requestWithIdentifier_content_trigger(&id_ns, &content, None);
 
@@ -238,6 +253,9 @@ pub fn parse_notification_open(identifier: &str) -> NotificationOpen {
     let Some(rest) = rest else {
         return NotificationOpen::default();
     };
+    if rest.starts_with("route:/moves|||") {
+        return NotificationOpen { route:Some("/moves".into()),..Default::default() };
+    }
     let mut parts = rest.splitn(3, '|');
     let conversation_id = parts
         .next()
@@ -252,6 +270,7 @@ pub fn parse_notification_open(identifier: &str) -> NotificationOpen {
     NotificationOpen {
         conversation_id,
         task_id,
+        route: None,
     }
 }
 
@@ -344,12 +363,22 @@ mod tests {
     use super::{parse_notification_open, NotificationOpen};
 
     #[test]
+    fn moves_banners_open_the_initiative_inbox_without_a_fake_task() {
+        let target = parse_notification_open("bob-work|route:/moves|||123");
+        assert_eq!(target.route.as_deref(), Some("/moves"));
+        assert!(target.task_id.is_none());
+        assert!(target.conversation_id.is_none());
+        assert_eq!(parse_notification_open("other-app|route:/moves|||123"), NotificationOpen::default());
+    }
+
+    #[test]
     fn parses_conversation_and_task_from_identifier() {
         assert_eq!(
             parse_notification_open("bob-work|conv-1|task-9|123"),
             NotificationOpen {
                 conversation_id: Some("conv-1".into()),
                 task_id: Some("task-9".into()),
+                route: None,
             }
         );
     }
@@ -361,6 +390,7 @@ mod tests {
             NotificationOpen {
                 conversation_id: Some("conv-2".into()),
                 task_id: Some("task-3".into()),
+                route: None,
             }
         );
     }
@@ -372,6 +402,7 @@ mod tests {
             NotificationOpen {
                 conversation_id: Some("conv-1".into()),
                 task_id: None,
+                route: None,
             }
         );
     }
@@ -383,6 +414,7 @@ mod tests {
             NotificationOpen {
                 conversation_id: None,
                 task_id: None,
+                route: None,
             }
         );
     }

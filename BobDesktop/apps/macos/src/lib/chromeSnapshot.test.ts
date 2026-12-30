@@ -5,6 +5,7 @@ describe('chromeSnapshot', () => {
   it('recognizes namespaced Chrome MCP snapshot tools', () => {
     expect(isChromeSnapshotTool('mcp__bob-work-chrome-control_6001__browser_snapshot')).toBe(true)
     expect(isChromeSnapshotTool('mcp__bob-work-chrome-control_6001__web_fetch')).toBe(true)
+    expect(isChromeSnapshotTool('mcp__bob-work-chrome-control_6001__chrome_capture_page')).toBe(true)
     expect(isChromeSnapshotTool('chrome_read_front_tab')).toBe(true)
     expect(isChromeSnapshotTool('read_file')).toBe(false)
   })

@@ -1,4 +1,5 @@
 import { useAppStore } from '../../stores/appStore';
+import { useT } from '../../i18n';
 import { Zap, AlertCircle, Loader } from 'lucide-react';
 
 const STATUS_STYLE: Record<string, { color: string }> = {
@@ -13,14 +14,15 @@ const STATUS_STYLE: Record<string, { color: string }> = {
 
 export function BobStatusBadge() {
   const { bobStatus, bobInfo } = useAppStore();
+  const t = useT();
   const config = {
-    detecting: { icon: Loader, label: 'Détection…', spin: true },
-    not_found: { icon: AlertCircle, label: 'Bob introuvable', spin: false },
-    incompatible: { icon: AlertCircle, label: 'Version incompatible', spin: false },
-    unauthenticated: { icon: AlertCircle, label: 'Non connecté', spin: false },
-    ready: { icon: Zap, label: 'Bob prêt', spin: false },
-    busy: { icon: Loader, label: 'Bob actif', spin: true },
-    error: { icon: AlertCircle, label: 'Erreur Bob', spin: false },
+    detecting: { icon: Loader, label: t('nav.bobDetecting'), spin: true },
+    not_found: { icon: AlertCircle, label: t('nav.bobNotFound'), spin: false },
+    incompatible: { icon: AlertCircle, label: t('nav.bobIncompatible'), spin: false },
+    unauthenticated: { icon: AlertCircle, label: t('nav.bobUnauthenticated'), spin: false },
+    ready: { icon: Zap, label: t('nav.bobReady'), spin: false },
+    busy: { icon: Loader, label: t('nav.bobBusy'), spin: true },
+    error: { icon: AlertCircle, label: t('nav.bobError'), spin: false },
   };
 
   const { icon: Icon, label, spin } = config[bobStatus] ?? config.detecting;

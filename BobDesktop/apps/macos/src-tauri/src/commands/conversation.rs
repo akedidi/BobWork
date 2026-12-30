@@ -9,9 +9,10 @@ use crate::models::conversation::{
 };
 use crate::services::bob::BobService;
 use crate::services::conversation::ConversationService;
+use crate::services::settings::SettingsService;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[tauri::command]
 pub async fn get_conversations(
@@ -23,13 +24,19 @@ pub async fn get_conversations(
     let _ = service.purge_promptless(&db);
     let conversations = service.get_all(&db, project_id.as_deref())?;
 
-    // Repair conversations whose first title job was interrupted or collided
-    // with an already-running Bob task. The scheduler de-duplicates requests
-    // and waits for an idle Bob window before generating the title.
+    // Repair conversations whose first title job was interrupted. Prefer the
+    // in-memory ICA/Bob runtime captured at send time; otherwise use current
+    // settings so ICA conversations keep titling via the ICA model (never Bob).
     for conversation in &conversations {
         if !matches!(
             conversation.title.trim(),
-            "" | "Nouvelle conversation" | "Nouveau chat" | "[Planifié]"
+            "" | "Nouvelle conversation"
+                | "Nouveau chat"
+                | "New conversation"
+                | "Nueva conversación"
+                | "[Planifié]"
+                | "[Planifiée]"
+                | "[Scheduled]"
         ) {
             continue;
         }
@@ -39,10 +46,14 @@ pub async fn get_conversations(
             .find(|message| message.author == "user")
             .map(|message| message.content);
         if let Some(first_prompt) = first_prompt {
+            let runtime = SettingsService::new().get(&db).ok().map(|settings| {
+                crate::services::bob::TitleGenerationRuntime::from_settings(&settings)
+            });
             crate::commands::bob::schedule_conversation_title(
                 app_handle.clone(),
                 conversation.id.clone(),
                 first_prompt,
+                runtime,
             );
         }
     }
@@ -118,6 +129,10 @@ pub async fn delete_conversation(
     app_handle: AppHandle,
     db: State<'_, Database>,
 ) -> Result<(), AppError> {
+    if let Ok(app_data)=app_handle.path().app_data_dir() {
+        crate::services::bob_acp_history::HistoryStore::new(&app_data,&id)?.remove()?;
+        crate::services::checkpoints::Store::new(&app_data,&id)?.remove()?;
+    }
     ConversationService::new().delete(&db, &id)?;
     let _ = app_handle.emit("conversation-updated", &id);
     Ok(())
@@ -812,7 +827,7 @@ mod import_tests {
         let exported = build_chatgpt_export(&[(conversation, messages)]);
         let (format, conversations) = normalized_conversations(&exported).unwrap();
         assert_eq!(format, "chatgpt");
-        assert_eq!(conversations[0].title, "Export ChatGPT");
+        assert_eq!(conversations[0].title, "Export conversation");
         assert_eq!(conversations[0].messages.len(), 2);
         assert_eq!(conversations[0].messages[0].content, "Question");
         assert_eq!(conversations[0].messages[1].content, "Réponse");

@@ -25,6 +25,7 @@ const VAULT_FILE: &str = "secrets.vault";
 const NONCE_LEN: usize = 12;
 
 static DATA_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+static VAULT_WRITES: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 thread_local! {
@@ -196,20 +197,12 @@ impl SecretVaultService {
         blob.extend_from_slice(&ciphertext);
 
         let path = Self::vault_path()?;
-        let mut options = OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-
-        let mut file = options.open(&path).map_err(|error| {
-            AppError::Io(format!(
-                "Impossible de sauvegarder le coffre chiffré : {}",
-                error
-            ))
-        })?;
+        let mut file = tempfile::NamedTempFile::new_in(Self::data_dir()?)?;
         file.write_all(&blob).map_err(|error| {
             AppError::Io(format!("Erreur d’écriture du coffre chiffré : {}", error))
         })?;
+        file.as_file().sync_all()?;
+        file.persist(&path).map_err(|error|AppError::Io(format!("Impossible de remplacer le coffre chiffré : {}",error.error)))?;
         Ok(())
     }
 
@@ -249,6 +242,7 @@ impl SecretVaultService {
     }
 
     pub fn set(&self, account: &str, secret: &str) -> AppResult<()> {
+        let _write = VAULT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let mut map = Self::read_secrets()?;
         map.insert(account.to_string(), secret.to_string());
         Self::write_secrets(&map)?;
@@ -265,11 +259,16 @@ impl SecretVaultService {
     }
 
     pub fn delete(&self, account: &str) -> AppResult<()> {
+        let _write = VAULT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let mut map = Self::read_secrets()?;
         if map.remove(account).is_some() {
             if map.is_empty() {
                 if let Ok(path) = Self::vault_path() {
-                    let _ = std::fs::remove_file(path);
+                    match std::fs::remove_file(path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
             } else {
                 Self::write_secrets(&map)?;
@@ -281,7 +280,6 @@ impl SecretVaultService {
         }
         Ok(())
     }
-
     pub fn exists(&self, account: &str) -> bool {
         self.get(account)
             .ok()
@@ -336,4 +334,40 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(root);
     }
+    #[test]
+    fn rotating_and_removing_the_bob_key_preserves_other_integrations_and_private_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        init_secret_vault(root.path());
+        let vault = SecretVaultService::new();
+        vault
+            .set("integration_github", "personal-github-fixture")
+            .unwrap();
+        vault.set("ibm_api_key", "old-ibm-fixture").unwrap();
+        vault.set("ibm_api_key", "new-ibm-fixture").unwrap();
+        assert_eq!(
+            vault.get("ibm_api_key").unwrap().as_deref(),
+            Some("new-ibm-fixture")
+        );
+        vault.delete("ibm_api_key").unwrap();
+        assert_eq!(
+            vault.get("integration_github").unwrap().as_deref(),
+            Some("personal-github-fixture")
+        );
+        let content = std::fs::read(root.path().join(VAULT_FILE)).unwrap();
+        let content = String::from_utf8_lossy(&content);
+        assert!(!content.contains("fixture"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(root.path().join(VAULT_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+
 }

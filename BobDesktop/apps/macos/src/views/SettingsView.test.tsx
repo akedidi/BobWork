@@ -44,7 +44,14 @@ const mocks = vi.hoisted(() => ({
   deleteConversation: vi.fn(),
   getOrcaCliStatus: vi.fn(),
   installBobShell: vi.fn(),
+  getBobInstallationStatus: vi.fn(),
+  rollbackBobShell: vi.fn(),
   uninstallBobShell: vi.fn(),
+  setSessionSecret: vi.fn(),
+  clearSessionSecret: vi.fn(),
+  testIcaPrediction: vi.fn(),
+  getIcaStatus: vi.fn(),
+  getIcaUsage: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -94,9 +101,18 @@ vi.mock('../lib/ipc', () => ({
     remoteControlEnabled: false,
     autoCondenseEnabled: true,
     autoCondenseThreshold: 0.85,
+    agentProvider: 'bob',
+    icaApiUrl: 'https://api.servicesessentials.ibm.com/v1',
+    icaDefaultModel: '',
+    icaReasoningEffort: 'medium',
+    icaKnownModels: [],
+    icaVerifiedUrl: '',
   },
+  getTelegramRemoteStatus: vi.fn().mockResolvedValue({ enabled: false, tokenConfigured: false, state: 'disabled' }),
   getSettings: mocks.getSettings,
   peekCachedSettings: mocks.peekCachedSettings,
+  getBobConnectionStatus: vi.fn().mockResolvedValue({ native: { state: 'authenticated', sharedStorage: 'ibm_encrypted_shared', loginSupported: true, logoutTransport: 'native_terminal' }, automationReady: false, automationSource: 'none' }),
+  connectBobNative: vi.fn(), cancelBobNativeLogin: vi.fn(), disconnectBobNative: vi.fn(),
   getBobAuthSnapshot: mocks.getBobAuthSnapshot,
   hasSessionSecret: mocks.hasSessionSecret,
   getBobProfile: mocks.getBobProfile,
@@ -139,12 +155,53 @@ vi.mock('../lib/ipc', () => ({
   requestVoiceDictationPermission: mocks.requestVoiceDictationPermission,
   getRemoteControlStatus: mocks.getRemoteControlStatus,
   getMcpServers: mocks.getMcpServers,
+  getMovesSnapshot: vi.fn().mockResolvedValue({
+    settings: {
+      enabled: false,
+      instructions: '',
+      autonomy: 'suggest',
+      includeTasks: true,
+      includeProjects: true,
+      includeConversations: false,
+      includeMemory: false,
+      includeIntegrations: true,
+      projectIds: [],
+      dailyEvaluationLimit: 8,
+      dailyMoveLimit: 6,
+      minimumConfidence: 0.75,
+      quietHoursEnabled: true,
+      quietStartHour: 22,
+      quietEndHour: 8,
+      timezone: 'UTC',
+      notifications: true,
+      remindersEnabled: true,
+      approvalReminderMinutes: 15,
+      blockerReminderMinutes: 60,
+      reminderDailyLimit: 4,
+      projectIdeasEnabled: true,
+      tipDailyLimit: 2,
+      cloudAlwaysOnOptIn: false,
+      revision: 0,
+    },
+    cloudAlwaysOnAvailable: false,
+    telemetryToday: {
+      day: '2026-03-16',
+      quietEvaluations: 0,
+      proposals: 0,
+      tips: 0,
+      digests: 0,
+      silences: 0,
+    },
+  }),
+  saveMovesSettings: vi.fn(),
   restartRemoteControl: vi.fn(),
   requestAccessibilityPermission: mocks.requestAccessibilityPermission,
   requestChromeAutomationPermission: mocks.requestChromeAutomationPermission,
   installBobShell: mocks.installBobShell,
+  getBobInstallationStatus: mocks.getBobInstallationStatus,
+  rollbackBobShell: mocks.rollbackBobShell,
   uninstallBobShell: mocks.uninstallBobShell,
-  getAppInfo: vi.fn().mockResolvedValue({ appName: 'Bob Work', appVersion: '0.1.9', tauriVersion: '2.x', os: 'macos', arch: 'aarch64', dataDir: '/tmp', logDir: '/tmp' }),
+  getAppInfo: vi.fn().mockResolvedValue({ appName: 'Bob Work', appVersion: '0.1.9', buildId: 'D-test-build', buildTimestampMs: 1798540200000, tauriVersion: '2.x', os: 'macos', arch: 'aarch64', dataDir: '/tmp', logDir: '/tmp' }),
   openDataDir: vi.fn(),
   exportDiagnostics: vi.fn(),
   purgeAppCache: vi.fn(),
@@ -160,6 +217,11 @@ vi.mock('../lib/ipc', () => ({
   getProjects: mocks.getProjects,
   createMemory: mocks.createMemory,
   forgetMemory: mocks.forgetMemory,
+  setSessionSecret: mocks.setSessionSecret,
+  clearSessionSecret: mocks.clearSessionSecret,
+  testIcaPrediction: mocks.testIcaPrediction,
+  getIcaStatus: mocks.getIcaStatus,
+  getIcaUsage: mocks.getIcaUsage,
 }))
 
 vi.mock('../services/BobAuthService', async () => {
@@ -206,6 +268,14 @@ const settings: AppSettings = {
   remoteControlEnabled: false,
   autoCondenseEnabled: true,
   autoCondenseThreshold: 0.85,
+  agentProvider: 'bob',
+  icaApiUrl: 'https://api.servicesessentials.ibm.com/v1',
+  icaEndpointKind: 'ica',
+  icaProfiles: {},
+  icaDefaultModel: '',
+  icaReasoningEffort: 'medium',
+  icaKnownModels: [],
+  icaVerifiedUrl: '',
 }
 
 function renderSettings(state?: { tab?: string }) {
@@ -226,7 +296,14 @@ function renderSettings(state?: { tab?: string }) {
 describe('SettingsView progressive loading', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    delete (globalThis as typeof globalThis & { __BOB_TEST_AGENT_SUPPORT__?: string }).__BOB_TEST_AGENT_SUPPORT__
     mocks.peekCachedSettings.mockReturnValue(null)
+    mocks.getBobInstallationStatus.mockResolvedValue({
+      packageName: '@ibm/bob', installedVersion: '2.0.0', availableVersion: '2.2.0',
+      updateAvailable: true, rollbackAvailable: false, managed: true, canManage: true,
+      previousVersion: null, checkedAt: '2026-12-29T10:00:00Z', error: null,
+    })
+    mocks.rollbackBobShell.mockResolvedValue(true)
     mocks.getSettings.mockResolvedValue(settings)
     mocks.getBobAuthSnapshot.mockResolvedValue({
       found: true,
@@ -236,6 +313,25 @@ describe('SettingsView progressive loading', () => {
       authenticationMethod: 'sso_session_detected',
     })
     mocks.hasSessionSecret.mockResolvedValue(false)
+    mocks.getIcaStatus.mockResolvedValue({
+      ready: false,
+      keyPresent: false,
+      apiUrl: 'https://api.servicesessentials.ibm.com/v1',
+      defaultModel: '',
+      reasoningEffort: 'medium',
+      models: [],
+      verifiedUrl: '',
+      modelWindows: {},
+    })
+    mocks.getIcaUsage.mockResolvedValue({
+      available: false,
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      requests: 0,
+      byModel: {},
+      message: '',
+    })
     mocks.getBobProfile.mockResolvedValue(null)
     mocks.getUsageStatus.mockResolvedValue({ available: false, message: 'Indisponible' })
     mocks.getRemoteControlStatus.mockResolvedValue({
@@ -309,6 +405,15 @@ describe('SettingsView progressive loading', () => {
     mocks.getConversations.mockResolvedValue([])
     mocks.updateConversation.mockResolvedValue(undefined)
     mocks.deleteConversation.mockResolvedValue(undefined)
+  })
+
+  it('hides unsupported agent configuration tabs for a targeted release', async () => {
+    ;(globalThis as typeof globalThis & { __BOB_TEST_AGENT_SUPPORT__?: string }).__BOB_TEST_AGENT_SUPPORT__ = 'custom'
+    renderSettings()
+
+    expect(screen.queryByRole('button', { name: 'IBM Bob Shell' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Modèles · ICA / Ollama / Custom' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'API LLM personnalisée' })).toBeVisible()
   })
 
   it('place Apparence et langue juste après Général', () => {
@@ -409,7 +514,7 @@ describe('SettingsView progressive loading', () => {
     expect(screen.getByText('Local · intégré')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Oublier' }))
     await waitFor(() => expect(mocks.forgetMemory).toHaveBeenCalledWith('m1'))
-    expect(screen.queryByText('Répondre en français')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Répondre en français')).not.toBeInTheDocument())
   })
 
   it('opens runtimes in a dedicated settings section', async () => {
@@ -431,6 +536,10 @@ describe('SettingsView progressive loading', () => {
     renderSettings({ tab: 'general' })
     expect(await screen.findByTestId('settings-app-version')).toHaveTextContent('0.1.9')
     expect(screen.getByText('Version actuelle')).toBeVisible()
+    expect(screen.getByTestId('settings-build-info')).toHaveTextContent('D-test-build')
+    expect(screen.getByTestId('settings-build-info')).toHaveTextContent('Compilé le')
+    expect(screen.queryByRole('heading', { name: 'Proactivité de Bot' })).not.toBeInTheDocument()
+    expect(screen.queryByText('Activer la proactivité de Bot')).not.toBeInTheDocument()
   })
 
   it('detects the Orca CLI from the permissions tab without treating it as opening the app', async () => {
@@ -461,6 +570,10 @@ describe('SettingsView progressive loading', () => {
     expect(await screen.findByText('https://very-long-subdomain-for-overflow-regression.trycloudflare.com/#token=abcdefghijklmnopqrstuvwxyz0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ')).toBeVisible()
     expect(screen.getByLabelText('Lien sécurisé Bob Mobile')).toHaveAttribute('tabindex', '0')
     expect(screen.getByRole('button', { name: 'Copier le lien' })).toBeVisible()
+    const pairingQr = screen.getByLabelText(/ QR$/)
+    expect(pairingQr.tagName.toLowerCase()).toBe('svg')
+    expect(pairingQr.querySelector('path')).not.toBeNull()
+    expect(pairingQr.querySelector('image')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Arrêter' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Recréer le lien' })).not.toBeInTheDocument()
     expect(screen.queryByText('API accessible depuis Internet')).not.toBeInTheDocument()
@@ -567,6 +680,7 @@ describe('SettingsView progressive loading', () => {
     expect(screen.getByRole('heading', { name: 'Réglages' })).toBeVisible()
     expect(screen.getByRole('heading', { name: 'Général' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'IBM Bob Shell' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Modèles · ICA / Ollama / Custom' })).toBeVisible()
     expect(screen.getByText('Lancer à l’ouverture de session')).toBeVisible()
     expect(screen.getByText('Icône de barre des menus')).toBeVisible()
     expect(screen.queryByText('Chargement des réglages…')).not.toBeInTheDocument()
@@ -613,6 +727,57 @@ describe('SettingsView progressive loading', () => {
     expect(screen.queryByText('Consommation Bobcoins')).not.toBeInTheDocument()
   })
 
+  it('opens the ICA settings tab with API URL and prediction test', async () => {
+    mocks.hasSessionSecret.mockResolvedValue(false)
+    renderSettings({ tab: 'ica' })
+    expect(await screen.findByRole('heading', { name: 'Modèles LLM · ICA / Ollama / API personnalisée', level: 1 })).toBeVisible()
+    expect(screen.getByLabelText('URL de l’API')).toHaveValue('https://api.servicesessentials.ibm.com/v1')
+    expect(screen.getByRole('button', { name: 'Lancer le test de prédiction' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'IBM ICA' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Utiliser Ollama local' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'API personnalisée' })).toBeVisible()
+    expect(screen.getByText('low, medium ou high — les libellés restent en anglais.')).toBeVisible()
+    expect(screen.queryByText('Usage des modèles')).not.toBeInTheDocument()
+    expect(mocks.getIcaUsage).not.toHaveBeenCalled()
+  })
+
+  it('configures the safe local Ollama endpoint without requiring an API key', async () => {
+    mocks.hasSessionSecret.mockResolvedValue(false)
+    renderSettings({ tab: 'ica' })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Utiliser Ollama local' }))
+
+    expect(screen.getByLabelText('URL de l’API')).toHaveValue('http://127.0.0.1:11434/v1')
+    expect(screen.getByText('Aucune clé API requise · test de prédiction obligatoire')).toBeVisible()
+    expect(screen.queryByLabelText('Clé API')).not.toBeInTheDocument()
+  })
+
+  it('uses an exclusive custom preset combobox with a separate vault secret per choice', async () => {
+    mocks.hasSessionSecret.mockResolvedValue(false)
+    renderSettings({ tab: 'ica' })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'API personnalisée' }))
+
+    await waitFor(() => expect(mocks.hasSessionSecret).toHaveBeenCalledWith('openai_api_key'))
+    expect(screen.getByLabelText('URL de l’API')).toHaveValue('https://api.openai.com/v1')
+    const preset = screen.getByLabelText('Fournisseur personnalisé')
+    expect(preset).toHaveValue('openai')
+    expect(screen.getByLabelText('Clé API')).toBeVisible()
+    expect(screen.getByText('Aucune clé enregistrée')).toBeVisible()
+
+    fireEvent.change(preset, { target: { value: 'anthropic' } })
+    expect(screen.getByLabelText('URL de l’API')).toHaveValue('https://api.anthropic.com/v1')
+    await waitFor(() => expect(mocks.hasSessionSecret).toHaveBeenCalledWith('anthropic_api_key'))
+
+    fireEvent.change(screen.getByLabelText('Fournisseur personnalisé'), { target: { value: 'other' } })
+    await waitFor(() => expect(mocks.hasSessionSecret).toHaveBeenCalledWith('custom_llm_api_key'))
+
+    fireEvent.change(screen.getByLabelText('Identifiant de modèle personnalisé'), {
+      target: { value: 'claude-sonnet-4-5' },
+    })
+    expect(screen.getByLabelText('Identifiant de modèle personnalisé')).toHaveValue('claude-sonnet-4-5')
+  })
+
   it('keeps the Bob tab usable while usage is still loading', async () => {
     const pendingUsage = deferred<{ available: boolean; message: string; usedAmount?: number; totalAmount?: number }>()
     mocks.getUsageStatus.mockReturnValue(pendingUsage.promise)
@@ -621,7 +786,7 @@ describe('SettingsView progressive loading', () => {
 
     expect(await screen.findByRole('heading', { name: 'IBM Bob Shell' })).toBeVisible()
     expect(screen.getByText('Installation')).toBeVisible()
-    expect(screen.getByText('Clé IBM Bob')).toBeVisible()
+    expect(screen.getByText('Clé pour les tâches automatiques')).toBeVisible()
     expect(screen.getByText('Consommation Bobcoins')).toBeVisible()
     expect(screen.queryByText('Indisponible')).not.toBeInTheDocument()
 
@@ -722,6 +887,17 @@ describe('SettingsView progressive loading', () => {
     await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ sandboxMode: false })))
   })
 
+  it('keeps macOS isolation by default and persists a separate native Bob sandbox choice', async () => {
+    mocks.getSettings.mockResolvedValue({ ...settings, sandboxMode: true })
+    renderSettings({ tab: 'permissions' })
+    const engine = await screen.findByRole('combobox', { name: 'Isolation pour Bob Shell' })
+    expect(engine).toHaveValue('macos')
+    fireEvent.change(engine, { target: { value: 'native' } })
+    expect(engine).toHaveValue('native')
+    expect(screen.getByText(/Ce mode ne confine pas tout le processus Bob/)).toBeVisible()
+    await waitFor(() => expect(mocks.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ sandboxMode: true, bobSandboxEngine: 'native' })))
+  })
+
   it('shows a spinning install loader while Bob Shell downloads', async () => {
     const pendingInstall = deferred<boolean>()
     mocks.installBobShell.mockReturnValue(pendingInstall.promise)
@@ -746,8 +922,8 @@ describe('SettingsView progressive loading', () => {
       expect(mocks.installBobShell).toHaveBeenCalled()
       expect(document.querySelector('.settings-install-busy .task-spinner')).not.toBeNull()
     })
-    expect(screen.getAllByText(/Téléchargement et vérification SHA-256 de Bob Shell/).length).toBeGreaterThan(1)
-    expect(screen.getByRole('button', { name: /Téléchargement et vérification SHA-256 de Bob Shell/ })).toBeDisabled()
+    expect(screen.getAllByText(/Téléchargement et vérification du paquet officiel Bob Shell/).length).toBeGreaterThan(1)
+    expect(screen.getByRole('button', { name: /Téléchargement et vérification du paquet officiel Bob Shell/ })).toBeDisabled()
 
     pendingInstall.resolve(true)
   })
@@ -768,11 +944,63 @@ describe('SettingsView progressive loading', () => {
 
     renderSettings({ tab: 'bob' })
 
-    const removeButton = await screen.findByRole('button', { name: 'Supprimer Bob Shell CLI' })
+    const removeButton = await screen.findByRole('button', { name: 'Retirer la version gérée par Bob Work' })
     expect(screen.queryByRole('button', { name: 'Installer la version officielle' })).not.toBeInTheDocument()
     fireEvent.click(removeButton)
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Supprimer Bob Shell CLI' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Retirer la version gérée par Bob Work' }))
 
     await waitFor(() => expect(mocks.uninstallBobShell).toHaveBeenCalled())
   })
+  it('shows installed and available versions and updates the exact displayed version', async () => {
+    const pending = deferred<boolean>()
+    mocks.installBobShell.mockReturnValue(pending.promise)
+    mocks.getBobInstallationStatus.mockResolvedValue({
+      packageName: '@ibm/bob', installedVersion: '2.0.9', availableVersion: '2.2.0',
+      updateAvailable: true, rollbackAvailable: true, previousVersion: '2.0.7', managed: true, canManage: true,
+    })
+    mocks.getBobProfile.mockResolvedValue({
+      detection: { found: true, authenticated: true, version: '2.0.9' },
+      authenticationMethod: 'api_key', supportsStreamJson: true, supportsResume: true,
+      supportsMcp: true, supportsSubagents: true, supportsLimits: true,
+      supportsAcp: true, supportsSandbox: false, supportsCommandSecurity: false,
+    })
+    renderSettings({ tab: 'bob' })
+    expect(await screen.findByText('Version officielle disponible')).toBeVisible()
+    expect(await screen.findByText('2.2.0')).toBeVisible()
+    const button = await screen.findByRole('button', { name: 'Mettre à jour vers 2.2.0' })
+    expect(screen.getByText('Capacités détectées')).toBeVisible()
+    expect(screen.getByText('Connexion interactive ACP')).toBeVisible()
+    fireEvent.click(button)
+    await waitFor(() => expect(mocks.installBobShell).toHaveBeenCalledWith('2.2.0'))
+    expect(screen.getByRole('button', { name: 'Revenir à la version 2.0.7' })).toBeDisabled()
+    pending.resolve(true)
+    await waitFor(() => expect(mocks.getBobInstallationStatus.mock.calls.length).toBeGreaterThan(1))
+  })
+
+  it('reactivates the previous version and refreshes the installation information', async () => {
+    mocks.getBobInstallationStatus.mockResolvedValue({
+      packageName: '@ibm/bob', installedVersion: '2.2.0', availableVersion: '2.2.0',
+      updateAvailable: false, rollbackAvailable: true, previousVersion: '2.0.9', managed: true, canManage: true,
+    })
+    renderSettings({ tab: 'bob' })
+    const button = await screen.findByRole('button', { name: 'Revenir à la version 2.0.9' })
+    const calls = mocks.getBobInstallationStatus.mock.calls.length
+    fireEvent.click(button)
+    await waitFor(() => expect(mocks.rollbackBobShell).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.getBobInstallationStatus.mock.calls.length).toBeGreaterThan(calls))
+  })
+
+  it('keeps the installed version visible when the registry is unreachable', async () => {
+    mocks.getBobInstallationStatus.mockResolvedValue({
+      packageName: '@ibm/bob', installedVersion: '2.0.9', availableVersion: null,
+      updateAvailable: false, rollbackAvailable: false, managed: false, canManage: true,
+      error: 'Le registre est inaccessible.',
+    })
+    renderSettings({ tab: 'bob' })
+    expect(await screen.findByText('Le registre est inaccessible.')).toBeVisible()
+    expect(screen.getByText('2.0.9')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Mettre à jour vers/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retirer la version gérée par Bob Work' })).not.toBeInTheDocument()
+  })
+
 })

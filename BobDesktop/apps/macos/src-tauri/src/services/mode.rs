@@ -45,6 +45,10 @@ impl ModeService {
         let installed_slugs: HashSet<&str> = installed.iter().map(|m| m.slug.as_str()).collect();
         let mut entries: Vec<ModeCatalogEntry> = installed
             .iter()
+            // Bob Shell does not expose Agent / Ask / Plan as a discoverable
+            // mode catalog. They are internal execution slugs and must not be
+            // presented to users as installed Bob modes.
+            .filter(|mode| !is_builtin(&mode.slug))
             .map(|mode| ModeCatalogEntry {
                 slug: mode.slug.clone(),
                 name: mode.name.clone(),
@@ -371,6 +375,39 @@ mod tests {
         assert!(entry.installed);
         assert!(entry.catalog);
         assert!(list.iter().any(|m| m.slug == "test-runner" && !m.installed));
+    }
+
+    #[test]
+    fn marketplace_hides_internal_bob_execution_slugs() {
+        let installed = vec![
+            BobMode {
+                slug: "agent".into(),
+                name: "Agent".into(),
+                description: None,
+                groups: vec!["read".into()],
+                builtin: true,
+                source: "bob-shell".into(),
+            },
+            BobMode {
+                slug: "plan".into(),
+                name: "Plan".into(),
+                description: None,
+                groups: vec!["read".into()],
+                builtin: true,
+                source: "bob-shell".into(),
+            },
+            BobMode {
+                slug: "ask".into(),
+                name: "Ask".into(),
+                description: None,
+                groups: vec!["read".into()],
+                builtin: true,
+                source: "bob-shell".into(),
+            },
+        ];
+
+        let list = ModeService::list_marketplace(&installed, None);
+        assert!(list.iter().all(|mode| !BUILTIN_SLUGS.contains(&mode.slug.as_str())));
     }
 
     #[test]

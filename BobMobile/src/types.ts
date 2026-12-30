@@ -25,12 +25,13 @@ export interface ProjectMutationInput {
   name: string
   description?: string
   objective?: string
+  color?: string
   customInstructions?: string
   language?: string
   defaultMode?: string
   memoryEnabled?: boolean
-  allowedPlugins: string[]
-  allowedIntegrations: string[]
+  allowedPlugins?: string[]
+  allowedIntegrations?: string[]
 }
 
 export interface Conversation {
@@ -165,6 +166,7 @@ export interface TaskEvent {
   title?: string | null
   content?: string | null
   toolName?: string | null
+  payload?: Record<string, unknown>
   createdAt: string
 }
 
@@ -218,6 +220,7 @@ export interface CatalogPlugin {
   configuration: string[]
   requiresMacConfiguration: boolean
   canUpdate: boolean
+  runtime?: string
 }
 
 export interface CatalogSkill {
@@ -234,6 +237,15 @@ export interface CatalogSkill {
   relativePath?: string
   nestedCount?: number
   childSkills?: CatalogSkill[]
+  runtime?: string
+}
+
+export function isIcaCatalogPlugin(plugin: Pick<CatalogPlugin, 'id' | 'runtime'>): boolean {
+  return plugin.runtime === 'ica' || plugin.id.startsWith('builtin-ica-')
+}
+
+export function isIcaCatalogSkill(skill: Pick<CatalogSkill, 'scope' | 'runtime'>): boolean {
+  return skill.runtime === 'ica' || skill.scope === 'global-ica'
 }
 
 export interface Catalog {
@@ -242,6 +254,15 @@ export interface Catalog {
   integrations: CatalogIntegration[]
   mcpServers: CatalogMcpServer[]
   dbConnections: CatalogDbConnection[]
+  capabilities?: CatalogCapability[]
+}
+
+export interface CatalogCapability {
+  id: string
+  kind: 'agent' | 'team' | 'workflow'
+  name: string
+  description?: string | null
+  packId?: string
 }
 
 export interface CatalogMcpServer {
@@ -306,11 +327,17 @@ export interface QueuedPrompt {
   attachments: PromptAttachment[]
   editMessageId?: string
   taskApproval?: { autoApprovalEnabled: boolean; allowedPermissions: string[] }
+  agentProvider?: 'bob' | 'ica' | string
+  icaEndpointKind?: 'ica' | 'ollama' | 'custom' | string
+  icaModel?: string
+  icaReasoningEffort?: 'low' | 'medium' | 'high' | string
 }
 
 export interface Bootstrap {
+  bobFeatures?: { protocolVersion: number; acp: boolean; review: boolean; restore: boolean; metrics: boolean }
   apiVersion: string
   bobAvailable: boolean
+  agentSupport?: Array<'bob' | 'ica' | 'ollama' | 'custom' | string>
   settings: {
     theme: string
     language: string
@@ -326,6 +353,41 @@ export interface Bootstrap {
     currentLongitude?: number | null
     currentLocationUpdatedAt?: string | null
   }
+  ica?: IcaRuntime
+}
+
+export interface IcaRuntime {
+  ready: boolean
+  agentProvider: 'bob' | 'ica' | string
+  endpointKind?: 'ica' | 'ollama' | 'custom' | string
+  defaultModel: string
+  reasoningEffort: 'low' | 'medium' | 'high' | string
+  models: string[]
+  runtimes?: IcaRuntimeOption[]
+  usage?: {
+    available?: boolean
+    promptTokens?: number
+    completionTokens?: number
+    totalTokens?: number
+    requests?: number
+    capturedAt?: string
+    message?: string
+    unit?: string
+    byModel?: Record<string, {
+      promptTokens?: number
+      completionTokens?: number
+      totalTokens?: number
+      requests?: number
+    }>
+  } | null
+  modelWindows?: Record<string, number>
+}
+
+export interface IcaRuntimeOption {
+  kind: 'ica' | 'ollama' | 'custom' | string
+  defaultModel: string
+  reasoningEffort: 'low' | 'medium' | 'high' | string
+  models: string[]
 }
 
 export interface UsageStatus {

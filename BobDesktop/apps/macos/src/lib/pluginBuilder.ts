@@ -121,6 +121,7 @@ export const PLUGIN_CONVERSATION_PROMPT = [
   'Quand c’est assez clair, génère le bundle local, déploie-le, et confirme qu’il apparaît dans Plugins.',
   'Si je donne une URL de base de données (postgres://, mysql://, jdbc:db2://host:50000/SAMPLE, fichier SQLite…) ou hôte/port/base/identifiants, Bob Work crée la connexion (coffre) et la lie au plugin — visible dans le détail. Ne recopie pas le mot de passe dans les fichiers.',
   'Livrables : `~/.bob/skills/<slug>/SKILL.md` + `.bob-work-plugin.json` (agentic), code MCP/CLI/shell/binaires réellement embarqués, permissions honnêtes, aucun secret en clair, `workflows` Open Workflow 1.0 si j’ai décrit des procédures.',
+  'Le manifeste contient obligatoirement `"version": "1.0.0"` à la création. Fais l’inventaire des fichiers nécessaires, crée réellement chaque script Python/utilitaire, vérifie tous les chemins déclarés, puis exécute les helpers avec une entrée de test avant l’import.',
   'La description doit rester fonctionnelle (1–2 phrases, bénéfice utilisateur, pas de jargon MCP/CLI). Les workflows s’affichent séparément dans le détail plugin.',
   'Icône : favicon web selon le métier.',
 ].join('\n')
@@ -143,6 +144,9 @@ export function buildPluginGenerationPrompt(draft: PluginBuilderDraft): string {
     '',
     'Livrables obligatoires :',
     '- `~/.bob/skills/<slug>/SKILL.md` + `.bob-work-plugin.json` (agentic, specializedMode, resources, connectorStrategy)',
+    '- `.bob-work-plugin.json` contient obligatoirement `"version": "1.0.0"` pour cette création',
+    '- inventaire complet des fichiers requis puis création réelle de chaque helper (`scripts/*.py`, shell, MCP, wrapper ou référence) ; aucun chemin déclaré sans fichier correspondant',
+    '- exécution de chaque helper avec une entrée représentative avant l’import ; aucun script vide, pseudocode ou TODO-only',
     '- si le cahier des charges décrit des procédures : tableau `workflows` Open Workflow Specification 1.0 (`document` + `do`) — distinct des skills',
     '- code MCP / CLI / shell / binaires embarqués si des outils ont été cochés — tu les places dans le schéma Bob Work (`vendor/<outil>/<version>/bin/` + `scripts/`), SHA-256, pas Homebrew, pas le wizard',
     '- modèle Cloud Architect : wrapper + binaire épinglé, permission command.execute',

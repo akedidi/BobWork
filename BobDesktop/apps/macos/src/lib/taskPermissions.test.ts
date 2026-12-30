@@ -6,9 +6,19 @@ import {
   sanitizeTaskApproval,
   approvalGroupFromActionType,
   isComposerPermissionAction,
+  taskPermissionIdsForMode,
 } from './taskPermissions'
 
 describe('taskPermissions', () => {
+  it('scopes submitted approvals while preserving execution preferences', () => {
+    const preferences = { ...DEFAULT_TASK_APPROVAL, allowedPermissions: [...DEFAULT_TASK_APPROVAL.allowedPermissions] }
+    const ask = sanitizeTaskApproval(preferences, taskPermissionIdsForMode('ask'))
+    expect(ask.allowedPermissions).toEqual(['read', 'mcp', 'skill', 'subagent'])
+    const plan = sanitizeTaskApproval(preferences, taskPermissionIdsForMode('plan'))
+    expect(plan.allowedPermissions).not.toContain('execute')
+    expect(plan.allowedPermissions).not.toContain('subtask')
+    expect(preferences.allowedPermissions).toContain('execute')
+  })
   it('filters permissions by mode groups', () => {
     const visible = getVisibleTaskPermissions({
       slug: 'plan',
@@ -20,12 +30,33 @@ describe('taskPermissions', () => {
     expect(visible.map(item => item.id)).toEqual(['read'])
   })
 
-  it('hides mcp and subagents when disabled in settings', () => {
-    const forbidden = forbiddenTaskPermissionIds({ mcpEnabled: false, subagentsEnabled: false })
-    const visible = getVisibleTaskPermissions(undefined, forbidden)
-    expect(visible.map(item => item.id)).not.toContain('mcp')
-    expect(visible.map(item => item.id)).not.toContain('subagent')
-    expect(visible.map(item => item.id)).not.toContain('subtask')
+  it('shows the same checklist for ICA and Bob (mode does not hide Edit)', () => {
+    const forbidden = forbiddenTaskPermissionIds({
+      mcpEnabled: true,
+      subagentsEnabled: true,
+      icaRuntime: true,
+    })
+    // Full agent groups — same surface for Agno Ask/Plan/Orchestrator and Bob Agent.
+    const visible = getVisibleTaskPermissions({
+      slug: 'agent',
+      name: 'Agent',
+      groups: ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode'],
+      builtin: true,
+      source: 'defaults',
+    }, forbidden)
+    expect(visible.map(item => item.id)).toEqual([
+      'read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode',
+    ])
+    expect(forbidden).toEqual([])
+  })
+
+  it('still hides MCP / subagents when those settings are off', () => {
+    const forbidden = forbiddenTaskPermissionIds({
+      mcpEnabled: false,
+      subagentsEnabled: false,
+      icaRuntime: true,
+    })
+    expect(forbidden).toEqual(['mcp', 'subagent', 'subtask'])
   })
 
   it('sanitizes allowed permissions against visible ids', () => {

@@ -1,0 +1,5 @@
+# ICA Agno sidecar (Bob Work)
+# Install: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+# Requires CPython >= 3.10 (annotated-types 0.8+ / current Agno stack).
+agno==3.0.10
+openai==2.48.0

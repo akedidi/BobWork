@@ -36,7 +36,7 @@ describe('Bob Work — création de skills', () => {
 
     await composer.setValue('Créer un skill E2E de synthèse juridique')
     await $('button[aria-label="Envoyer le prompt"]').click()
-    await expect($('div.conversation-title=Création de skill')).toBeDisplayed({ wait: 12_000 })
+    await expect($('.conversation-title=Création de skill')).toBeDisplayed({ wait: 12_000 })
     await expect($('[aria-label="Conversations récentes"]').$('span=Création de skill')).toBeDisplayed({ wait: 12_000 })
   })
 

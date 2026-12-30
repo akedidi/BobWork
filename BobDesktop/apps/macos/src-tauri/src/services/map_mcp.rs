@@ -6,6 +6,11 @@ use std::process::Command;
 pub const MAP_MCP_NAME: &str = "bob-work-map-tools";
 const MAP_MCP_SCRIPT: &str = include_str!("../../resources/maps/map_mcp.py");
 
+const MAP_APP: &str = include_str!("../../resources/maps/map-app.html");
+const LEAFLET_JS: &str = include_str!("../../resources/maps/vendor/leaflet.js");
+const LEAFLET_CSS: &str = include_str!("../../resources/maps/vendor/leaflet.css");
+const LEAFLET_LICENSE: &str = include_str!("../../resources/maps/vendor/LEAFLET-LICENSE");
+
 pub struct MapMcpService;
 
 impl MapMcpService {
@@ -22,6 +27,17 @@ impl MapMcpService {
         std::fs::write(&candidate, MAP_MCP_SCRIPT)?;
         let target = bundle.join("server.py");
         std::fs::rename(candidate, &target)?;
+        std::fs::create_dir_all(bundle.join("vendor"))?;
+        for (name, content) in [
+            ("map-app.html", MAP_APP),
+            ("vendor/leaflet.js", LEAFLET_JS),
+            ("vendor/leaflet.css", LEAFLET_CSS),
+            ("vendor/LEAFLET-LICENSE", LEAFLET_LICENSE),
+        ] {
+            let temp = bundle.join(format!("{name}.next"));
+            std::fs::write(&temp, content)?;
+            std::fs::rename(temp, bundle.join(name))?;
+        }
         Ok(bundle)
     }
 

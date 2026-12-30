@@ -6,7 +6,7 @@ import { ProjectEditorModal } from '../components/ProjectEditorModal'
 import { AppContext } from '../context/AppContext'
 import { modeLabel, taskStateLabel } from '../labels'
 import { ArtifactPreview } from './FilesScreen'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { Conversation, ModeOption, Project, ProjectMutationInput, RemoteArtifact } from '../types'
 
 interface Props {
@@ -16,6 +16,9 @@ interface Props {
 }
 
 export function ProjectScreen({ project, onBack, onOpenConversation }: Props) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, history, refreshHistory, t } = useContext(AppContext)
   const [modes, setModes] = useState<ModeOption[]>([])
   const [loading, setLoading] = useState(false)
@@ -99,6 +102,7 @@ export function ProjectScreen({ project, onBack, onOpenConversation }: Props) {
         <Text style={styles.label}>{t('objective')}: <Text style={styles.value}>{project.objective || '—'}</Text></Text>
         <Text style={styles.label}>{t('customInstructions')}: <Text style={styles.value}>{project.customInstructions || '—'}</Text></Text>
         <Text style={styles.label}>{t('defaultMode')}: <Text style={styles.value}>{modeLabel(project.defaultMode, t)}</Text></Text>
+        <Text style={styles.label}>{t('projectLanguage')}: <Text style={styles.value}>{project.language === 'auto' || !project.language ? t('automatic') : project.language === 'fr' ? t('french') : project.language === 'es' ? t('spanish') : t('english')}</Text></Text>
         <Text style={styles.label}>{t('memory')}: <Text style={styles.value}>{project.memoryEnabled ? t('memoryOn') : t('memoryOff')}</Text></Text>
       </View>
 
@@ -160,7 +164,7 @@ export function ProjectScreen({ project, onBack, onOpenConversation }: Props) {
   </View>
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   scroll: { flex: 1 },
   content: { padding: 16, paddingBottom: 60, gap: 16 },
   description: { color: colors.text, fontSize: 15, marginBottom: 8 },

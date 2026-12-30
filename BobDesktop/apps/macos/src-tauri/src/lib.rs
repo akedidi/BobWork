@@ -16,13 +16,14 @@ mod macos_notifications;
 #[cfg(target_os = "macos")]
 mod macos_permissions;
 mod models;
+pub mod packs;
 mod security;
 mod services;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod tauri_permissions_tests;
+#[cfg(test)]
+mod tests;
 
 use tauri::Manager;
 use tracing::info;
@@ -65,9 +66,17 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                // Bob Work owns background services, a tray icon and an auxiliary
+                // pointer window. Closing only the main window would therefore
+                // leave the process running with no visible application window.
+                // Keep user-enabled watchers active in the menu bar. Cmd-Q still quits.
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .on_tray_icon_event(|app, event| {
@@ -123,6 +132,20 @@ pub fn run() {
 
             let db = db::Database::new(&db_path).expect("Failed to initialize database");
             db.run_migrations().expect("Failed to run migrations");
+            // Bot was withdrawn from the product. Retire persisted opt-ins as
+            // well as its UI, before starting any background services. Its
+            // supervisor and event listeners are no longer registered.
+            services::moves::MovesService::disable_background(&db)?;
+            if let Err(error) = services::long_work::recover(&db) {
+                tracing::warn!("Unable to recover mobile work receipts: {error:?}");
+            }
+            // Recover before any scheduler/watcher can start a new task. A late
+            // background recovery would incorrectly fail those fresh runs.
+            match services::task::TaskService::new().recover_orphaned_runs(&db) {
+                Ok(count) if count > 0 => tracing::warn!("Recovered {count} orphaned Bob task(s)"),
+                Err(error) => tracing::warn!("Unable to recover orphaned Bob tasks: {error:?}"),
+                _ => {}
+            }
 
             // Runtime registry seeding (zip hashes, Python probes, materialize) is
             // deferred to bob-startup-refresh so the window can appear immediately.
@@ -141,6 +164,11 @@ pub fn run() {
 
             // Initialize Bob service
             let bob_service = services::bob::BobService::new(&data_dir);
+            if let Err(error) = services::ica::migrate_legacy_ica_configuration(
+                &app_handle.state::<db::Database>(),
+            ) {
+                tracing::warn!("Unable to migrate the ICA inference endpoint: {error:?}");
+            }
             app_handle.manage(bob_service);
 
             #[cfg(target_os = "macos")]
@@ -175,7 +203,7 @@ pub fn run() {
             let plugin_service = services::plugin::PluginService::new();
             app_handle.manage(plugin_service);
 
-            // Initialize task service (orphan recovery runs in background refresh).
+            // Initialize task service (orphan recovery ran before service startup).
             let task_service = services::task::TaskService::new();
             app_handle.manage(task_service);
 
@@ -183,9 +211,11 @@ pub fn run() {
             let artifact_service = services::artifact::ArtifactService::new();
             app_handle.manage(artifact_service);
             app_handle.manage(services::artifact_runtime::ArtifactRuntime::new());
+            app_handle.manage(services::mcp_apps::McpAppsService::default());
 
             // Mobile remote control stays local until explicitly enabled in Settings.
             app_handle.manage(services::remote_control::RemoteControlService::new(&data_dir));
+            app_handle.manage(services::telegram::TelegramService::default());
 
             let background_app = app_handle.clone();
             let background_data_dir = data_dir.clone();
@@ -195,6 +225,12 @@ pub fn run() {
             {
                 tracing::warn!("Unable to start background integration refresh: {error}");
             }
+
+            app_handle.manage(services::watcher_bridge::WatcherBridge::default());
+            if let Err(error) = services::watcher_bridge::start(app_handle.clone()) {
+                tracing::error!("Unable to start watcher skill bridge: {error}");
+            }
+            services::watchers::start_runtime(app_handle.clone());
 
             // ── Background Scheduler Daemon ────────────────────────────
             {
@@ -245,7 +281,8 @@ pub fn run() {
                 let ah2 = app_handle.clone();
                 app_handle.listen("bob-session-done", move |event| {
                     let payload_str = event.payload();
-                    if let Ok(done) = serde_json::from_str::<BobSessionDoneEvent>(payload_str) {
+                    if let Ok(mut done) = serde_json::from_str::<BobSessionDoneEvent>(payload_str) {
+                        ah2.state::<services::watcher_bridge::WatcherBridge>().revoke(&done.session_id);
                         {
                             let ah_usage = ah2.clone();
                             std::thread::spawn(move || {
@@ -256,27 +293,77 @@ pub fn run() {
                         }
                         let db = ah2.state::<db::Database>();
                         let conv_service = ConversationService::new();
-                        let content = if done.success {
-                            done.full_output.clone()
-                        } else {
-                            done.error.clone().unwrap_or_else(|| done.full_output.clone())
-                        };
                         let task_service = services::task::TaskService::new();
                         let task_cancelled = done.cancelled
                             || done.task_id.as_deref().and_then(|task_id| {
                                 task_service.get_by_id(&db, task_id).ok().flatten()
                             }).is_some_and(|task| task.state == "cancelled");
 
+                        // Defence in depth: every runtime must pass the same
+                        // deterministic evaluator before the task, schedule,
+                        // notification and UI persistence can say completed.
+                        if !task_cancelled && !done.awaiting_permission {
+                            if let Some(task_id) = done.task_id.as_deref() {
+                                let objective = task_service
+                                    .get_by_id(&db, task_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|task| task.objective)
+                                    .unwrap_or_default();
+                                let mode = done.mode.clone().or_else(|| conv_service
+                                    .get_by_id(&db, &done.conversation_id)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|conversation| conversation.bob_mode))
+                                    .unwrap_or_else(|| "agent".into());
+                                let plan_activities = conv_service
+                                    .get_by_id(&db, &done.conversation_id)
+                                    .ok()
+                                    .flatten()
+                                    .map(|conversation| conversation.plan_activities)
+                                    .unwrap_or_else(|| serde_json::json!([]));
+                                let plan_steps = services::goal_evaluator::plan_steps_from_activities(
+                                    &plan_activities,
+                                    &mode,
+                                );
+                                let evaluation = services::goal_evaluator::GoalEvaluator::evaluate(
+                                    &services::goal_evaluator::GoalEvalInput {
+                                        mode,
+                                        objective,
+                                        cancelled: done.cancelled,
+                                        awaiting_permission: done.awaiting_permission,
+                                        runtime_success: done.success,
+                                        error: done.error.clone(),
+                                        plan_steps: plan_steps.clone(),
+                                        file_changes_count: done.file_changes.len(),
+                                        output_excerpt: done.full_output.chars().take(800).collect(),
+                                    },
+                                );
+                                tracing::info!(
+                                    "GoalEvaluator task={} verdict={} pending={}",
+                                    task_id,
+                                    evaluation.verdict.as_str(),
+                                    evaluation.pending_steps.len()
+                                );
+                                if let Err(error) = services::agent_state::AgentStateStore::new()
+                                    .apply_goal_evaluation(&db, task_id, &evaluation, &plan_steps)
+                                {
+                                    tracing::warn!("GoalEvaluator dual-write failed: {error}");
+                                }
+                                (done.success, done.error) =
+                                    evaluation.constrain_outcome(done.success, done.error);
+                            }
+                        }
+                        done = done.normalized();
+                        let content = if done.success || done.awaiting_permission {
+                            done.full_output.clone()
+                        } else {
+                            done.error.clone().unwrap_or_else(|| done.full_output.clone())
+                        };
+
                         // Capture deliverables Bob wrote (including diagrams in its workspace) → task IO + gallery.
                         let deliverable_paths = services::bob::filter_accessible_deliverable_paths(
-                            if done.deliverable_paths.is_empty() {
-                                services::bob::collect_deliverable_file_paths_in_workspace(
-                                    &content,
-                                    done.workspace_path.as_deref().map(std::path::Path::new),
-                                )
-                            } else {
-                                done.deliverable_paths.clone()
-                            },
+                            done.deliverable_paths.clone(),
                         );
                         let file_changes =
                             services::bob::filter_published_file_changes(done.file_changes.clone());
@@ -420,6 +507,15 @@ pub fn run() {
                                 }
                             }
                         }
+                        if done.awaiting_permission && !task_cancelled {
+                            if let Some(task_id) = done.task_id.as_deref() {
+                                let _ = services::agent_state::AgentStateStore::new().finish_run(&db, task_id, "awaiting_approval", None, Some(content.as_str()));
+                                use tauri::Emitter;
+                                let _ = ah2.emit("task-updated", task_id);
+                            }
+                            // Approval owns continuation. Keep the run open; do not notify success/failure.
+                            return;
+                        }
                         if task_cancelled {
                             if let Some(task_id) = done.task_id.as_deref() {
                                 let _ = task_service.finish_cancelled_run(
@@ -429,6 +525,17 @@ pub fn run() {
                                     &content,
                                     done.shell_task_id.as_deref(),
                                 );
+                                if let Err(error) = services::agent_state::AgentStateStore::new()
+                                    .finish_run(
+                                        &db,
+                                        task_id,
+                                        "cancelled",
+                                        None,
+                                        Some(content.as_str()),
+                                    )
+                                {
+                                    tracing::warn!("AgentState dual-write cancel failed: {error}");
+                                }
                                 use tauri::Emitter;
                                 let _ = ah2.emit("task-updated", task_id);
                             }
@@ -456,7 +563,7 @@ pub fn run() {
                                     Some("text/markdown"),
                                     Some(content.len() as i64),
                                     None,
-                                    &serde_json::json!({ "success": done.success }),
+                                    &serde_json::json!({ "success": done.success, "outcome": done.outcome }),
                                 );
                             }
                             let now = chrono::Utc::now().to_rfc3339();
@@ -469,13 +576,14 @@ pub fn run() {
                             let _ = ah2.emit("task-updated", task_id);
                         }
                         // Sidebar + macOS banner: actual assistant reply and/or error text.
-                        services::notify::notify_task_finished(
+                        services::notify::notify_task_finished_for_provider(
                             &ah2,
                             done.success,
                             &done.full_output,
                             done.error.as_deref(),
                             done.task_id.as_deref(),
                             Some(done.conversation_id.as_str()),
+                            done.agent_provider.as_deref(),
                         );
                         if done.success {
                             match services::plugin::PluginService::new().sync_agentic_bundles(&db) {
@@ -581,13 +689,28 @@ pub fn run() {
                 });
             }
 
+            if let Err(error) = app_handle
+                .state::<services::telegram::TelegramService>()
+                .start(app_handle.clone())
+            {
+                tracing::warn!("Unable to start Telegram Remote: {error}");
+            }
             commands::updater::start_updater_smoke_if_requested(app_handle.clone());
             info!("Bob Work initialized successfully");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::mcp_apps::open_mcp_app,
+            commands::mcp_apps::call_mcp_app,
+            commands::mcp_apps::prepare_mcp_app_call,
+            commands::mcp_apps::cancel_mcp_app_call,
+            commands::mcp_apps::close_mcp_app,
             commands::bob::detect_bob,
             commands::bob::get_bob_auth_snapshot,
+            commands::bob_auth::get_bob_connection_status,
+            commands::bob_auth::connect_bob_native,
+            commands::bob_auth::cancel_bob_native_login,
+            commands::bob_auth::disconnect_bob_native,
             commands::bob::get_bob_capabilities,
             commands::bob::get_bob_profile,
             commands::bob::get_bob_modes,
@@ -597,12 +720,25 @@ pub fn run() {
             commands::mode::uninstall_bob_mode,
             commands::mode::import_bob_mode_yaml,
             commands::bob::install_bob_shell,
+            commands::bob::get_bob_installation_status,
+            commands::bob::rollback_bob_shell,
             commands::bob::uninstall_bob_shell,
             commands::bob::set_session_secret,
             commands::bob::has_session_secret,
             commands::bob::clear_session_secret,
             commands::bob::send_message,
+            commands::code_workbench::get_code_review_options,
+            commands::code_workbench::run_code_review,
+            commands::code_workbench::get_restore_targets,
+            commands::code_workbench::preview_conversation_restore,
+            commands::code_workbench::apply_conversation_restore,
             commands::bob::stop_task,
+            commands::bob::set_bob_session_mode,
+            commands::bob::answer_bob_acp_input,
+            commands::ica::get_ica_status,
+            commands::ica::get_ica_usage,
+            commands::ica::list_ica_models,
+            commands::ica::test_ica_prediction,
             commands::codegraph::get_codegraph_suggestion,
             // Project commands
             commands::project::get_projects,
@@ -636,6 +772,7 @@ pub fn run() {
             // Plugin commands
             commands::plugin::get_plugins,
             commands::plugin::get_plugin,
+            commands::plugin::get_plugin_package_path,
             commands::plugin::create_plugin,
             commands::plugin::update_plugin,
             commands::plugin::delete_plugin,
@@ -643,6 +780,7 @@ pub fn run() {
             commands::plugin::uninstall_plugin,
             commands::plugin::toggle_plugin,
             commands::plugin::get_plugin_mcp_status,
+            commands::plugin::get_plugin_skills,
             commands::plugin::test_plugin_mcp,
             commands::plugin::get_plugin_extension_status,
             commands::plugin::get_plugin_resource_status,
@@ -655,6 +793,22 @@ pub fn run() {
             commands::plugin::validate_plugin,
             commands::plugin::export_plugin_zip,
             commands::plugin::import_plugin_zip,
+            commands::pack::get_capability_packs,
+            commands::pack::plan_capability_pack,
+            commands::pack::plan_capability_pack_upgrade,
+            commands::pack::install_capability_pack,
+            commands::pack::upgrade_capability_pack,
+            commands::pack::activate_capability_pack_mcp,
+            commands::pack::deactivate_capability_pack_mcp,
+            commands::pack::toggle_capability_pack,
+            commands::pack::doctor_capability_pack,
+            commands::pack::remove_capability_pack,
+            commands::pack::inspect_capability_pack,
+            commands::pack::get_capability_workflow_graph,
+            commands::pack::run_capability_workflow,
+            commands::pack::get_capability_workflow_run,
+            commands::pack::resume_capability_workflow,
+            commands::pack::cancel_capability_workflow,
             commands::preview::prepare_file_preview,
             commands::preview::read_html_preview,
             commands::preview::prepare_fitted_html_preview,
@@ -699,6 +853,12 @@ pub fn run() {
             commands::ssh::stop_ssh_terminal,
             commands::remote_control::get_remote_control_status,
             commands::remote_control::restart_remote_control,
+            commands::remote_control::get_telegram_remote_status,
+            commands::remote_control::save_telegram_remote_token,
+            commands::remote_control::set_telegram_remote_enabled,
+            commands::remote_control::create_telegram_remote_pairing,
+            commands::remote_control::disconnect_telegram_remote,
+            commands::remote_control::set_telegram_remote_logo,
             commands::runtime::get_runtimes,
             commands::runtime::get_runtime_storage,
             commands::runtime::get_runtime_installation_plan,
@@ -783,6 +943,23 @@ pub fn run() {
             #[cfg(feature = "e2e")]
             commands::system::e2e_ack_macos_automation,
             // Schedule commands
+            commands::watchers::get_watchers,
+            commands::moves::get_moves,
+            commands::moves::ensure_moves_chat,
+            commands::moves::save_moves_settings,
+            commands::moves::save_move_goal,
+            commands::moves::delete_move_goal,
+            commands::moves::review_move,
+            commands::moves::scan_moves,
+            commands::moves::start_move,
+            commands::watchers::get_watcher_status,
+            commands::watchers::create_watcher,
+            commands::watchers::duplicate_watcher,
+            commands::watchers::update_watcher,
+            commands::watchers::set_watcher_state,
+            commands::watchers::delete_watcher,
+            commands::watchers::get_watcher_runs,
+            commands::watchers::test_watcher,
             commands::schedule::get_schedules,
             commands::schedule::create_schedule,
             commands::schedule::update_schedule,
@@ -797,8 +974,20 @@ pub fn run() {
             commands::artifact_gen::get_artifacts_list,
             commands::designer::create_designer_preview,
         ])
-        .run(tauri::generate_context!())
-        .expect("Error while running Bob Work");
+        .build(tauri::generate_context!())
+        .expect("Error while building Bob Work")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                services::mcp_gateway::McpGatewayService::shutdown();
+            }
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        });
 }
 
 fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::path::PathBuf) {
@@ -816,15 +1005,6 @@ fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::pat
         Err(error) => tracing::warn!("Unable to seed Runtime Architecture V2 registry: {error:?}"),
     }
 
-    let task_service = app_handle.state::<services::task::TaskService>();
-    match task_service.recover_orphaned_runs(&db) {
-        Ok(count) if count > 0 => tracing::warn!(
-            "Recovered {count} orphaned Bob task(s) left active by a previous app exit"
-        ),
-        Err(error) => tracing::warn!("Unable to recover orphaned Bob tasks: {error:?}"),
-        _ => {}
-    }
-
     let plugin_service = services::plugin::PluginService::new();
     if let Err(error) = plugin_service.ensure_builtin_plugins(&db) {
         tracing::warn!("Unable to refresh built-in document plugins: {:?}", error);
@@ -839,6 +1019,7 @@ fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::pat
         "orchestration",
         "capability-router",
         "image-annotate",
+        "watchers",
     ] {
         if let Err(error) =
             services::workspace::WorkspaceService::new().install_builtin_skill(skill_id)
@@ -858,14 +1039,15 @@ fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::pat
                 .into_iter()
                 .find(|backup| backup.name.starts_with("bob-work-automatic-"));
             match latest {
-                Some(backup) => match std::fs::metadata(&backup.path).and_then(|meta| meta.modified())
-                {
-                    Ok(modified) => std::time::SystemTime::now()
-                        .duration_since(modified)
-                        .map(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
-                        .unwrap_or(true),
-                    Err(_) => true,
-                },
+                Some(backup) => {
+                    match std::fs::metadata(&backup.path).and_then(|meta| meta.modified()) {
+                        Ok(modified) => std::time::SystemTime::now()
+                            .duration_since(modified)
+                            .map(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
+                            .unwrap_or(true),
+                        Err(_) => true,
+                    }
+                }
                 None => true,
             }
         }
@@ -886,6 +1068,23 @@ fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::pat
     let bob_service = app_handle.state::<services::bob::BobService>();
     if bob_service.get_binary_path().is_none() {
         let _ = bob_service.detect();
+    }
+
+    // Agno/custom models also use built-in MCPs (and their MCP Apps) without
+    // an installed Bob Shell, so refresh the bundles they point to.
+    if services::chrome_mcp::ChromeMcpService::new().is_configured() {
+        if let Err(error) = services::chrome_mcp::ChromeMcpService::ensure_bundle() {
+            tracing::warn!("Unable to refresh Chrome MCP App: {error:?}");
+        }
+    }
+    if services::workspace::WorkspaceService::new()
+        .list_mcp_servers()
+        .iter()
+        .any(|server| server.name == services::map_mcp::MAP_MCP_NAME)
+    {
+        if let Err(error) = services::map_mcp::MapMcpService::ensure_bundle() {
+            tracing::warn!("Unable to refresh Maps MCP App: {error:?}");
+        }
     }
 
     if let Some(bob_path) = bob_service.get_binary_path() {
@@ -977,11 +1176,9 @@ fn refresh_startup_integrations(app_handle: tauri::AppHandle, data_dir: std::pat
     match plugin_service.get_all(&db) {
         Ok(plugins) => {
             for plugin in &plugins {
-                if let Err(error) = runtime_manager.register_plugin_requirements(
-                    &db,
-                    &plugin.id,
-                    &plugin.manifest,
-                ) {
+                if let Err(error) =
+                    runtime_manager.register_plugin_requirements(&db, &plugin.id, &plugin.manifest)
+                {
                     tracing::warn!(
                         "Unable to register runtime requirements for {}: {error:?}",
                         plugin.id

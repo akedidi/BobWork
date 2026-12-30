@@ -53,7 +53,7 @@ so message formatting stays aligned with Desktop.
 └────────────────────┘   └─────────────────────────┘
 ```
 
-BobDesktop is the source of truth. It runs Bob Shell, stores SQLite history, enforces permissions, and manages local resources. BobMobile is a remote client: it does not duplicate the conversation database and uses the authenticated API exposed by the Mac.
+BobDesktop is the source of truth. It runs Bob Shell, stores SQLite history, enforces permissions, and manages local resources. In remote mode, BobMobile uses the authenticated Mac API. It also provides an independent on-device workspace with its own local history and files, connecting directly to IBM for model inference.
 
 ## Runtime architecture
 
@@ -86,6 +86,13 @@ A plugin describes a product capability; a runtime supplies the executables and 
 | Plugin private | dependency explicitly bundled by the author of a personal plugin | Deployed with that plugin and isolated from the shared platform |
 
 External dependencies that cannot be managed safely remain detectable and documented. Bob Work then asks for manual installation instead of silently taking ownership of a system runtime.
+
+## Current source snapshot — 2026-12-30
+
+- Desktop: Bob Shell and ICA integration, runtime management, task permissions, and durable receipts for mobile-delegated work.
+- Mobile: independent IBM agent, activity and plans, projects with opt-in memory, iPhone/Duo layouts, and explicit delegation to a connected desktop.
+- Bot proactive follow-ups are withdrawn: startup disables persisted Bot background settings and no Bot supervisor is registered. Existing history is preserved.
+- Delegated work needs the Mac awake, connected, and Bob Work running. Phone-local work pauses in the background. Live IBM, physical devices, network-loss recovery, and Mac-restart behavior require separate validation.
 
 ## Quick start
 

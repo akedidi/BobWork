@@ -22,13 +22,6 @@ impl AppLocale {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::En => "English",
-            Self::Fr => "French",
-            Self::Es => "Spanish",
-        }
-    }
 }
 
 /// Match frontend `resolveLocale`: explicit en/fr/es, else system base, else en.
@@ -55,6 +48,20 @@ pub fn resolve_app_locale_with_system(preference: &str, system_language: &str) -
 }
 
 fn system_language_tag() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        static SYSTEM_LANGUAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let language = SYSTEM_LANGUAGE.get_or_init(|| {
+            let output = std::process::Command::new("/usr/bin/defaults")
+                .args(["read", "-g", "AppleLanguages"]).output().ok()?;
+            if !output.status.success() { return None }
+            String::from_utf8_lossy(&output.stdout).lines()
+                .map(|line| line.trim().trim_matches(['"', ',', ' ']))
+                .find(|line| !line.is_empty() && *line != "(" && *line != ")")
+                .map(str::to_string)
+        });
+        if let Some(language) = language { return language.clone() }
+    }
     env::var("LC_ALL")
         .or_else(|_| env::var("LANG"))
         .unwrap_or_else(|_| "en".into())
@@ -227,9 +234,7 @@ pub fn label_conversation_summary(locale: AppLocale) -> &'static str {
         AppLocale::Es => {
             "Resumen acumulado de la conversación (fuente de verdad para intercambios anteriores)"
         }
-        AppLocale::En => {
-            "Cumulative conversation summary (source of truth for older exchanges)"
-        }
+        AppLocale::En => "Cumulative conversation summary (source of truth for older exchanges)",
     }
 }
 
@@ -302,9 +307,7 @@ pub fn unauthorized_edit_notice(
         AppLocale::Es => {
             " Activa Edit en el menú Permissions del composer para permitir escrituras."
         }
-        AppLocale::En => {
-            " Turn on Edit in the composer Permissions menu to allow writes."
-        }
+        AppLocale::En => " Turn on Edit in the composer Permissions menu to allow writes.",
     });
     Some(notice)
 }
@@ -362,13 +365,13 @@ pub fn permission_resume_grant(locale: AppLocale, label: &str, duration: &str) -
 pub fn bob_wants_tool_description(locale: AppLocale, tool_name: &str, label: &str) -> String {
     match locale {
         AppLocale::Fr => format!(
-            "Bob souhaite utiliser « {tool_name} » (groupe {label}). Cette action n’est pas auto-approuvée."
+            "Bob souhaite utiliser « {tool_name} » (groupe {label}). Ce groupe n’est pas dans les permissions auto-approuvées de cette tâche — activez-le dans Permissions (composer / Telegram), ou autorisez une fois ci-dessous."
         ),
         AppLocale::Es => format!(
-            "Bob quiere usar « {tool_name} » (grupo {label}). Esta acción no está autoaprobada."
+            "Bob quiere usar « {tool_name} » (grupo {label}). Este grupo no está en los permisos autoaprobados de esta tarea — actívalo en Permissions (composer / Telegram), o autoriza una vez abajo."
         ),
         AppLocale::En => format!(
-            "Bob wants to use « {tool_name} » (group {label}). This action is not auto-approved."
+            "Bob wants to use « {tool_name} » (group {label}). This group is not in this task’s auto-approved permissions — enable it in Permissions (composer / Telegram), or allow once below."
         ),
     }
 }
@@ -449,10 +452,22 @@ mod tests {
     fn resolves_explicit_and_auto_locales() {
         assert_eq!(resolve_app_locale_with_system("en", "fr-FR"), AppLocale::En);
         assert_eq!(resolve_app_locale_with_system("fr", "en-US"), AppLocale::Fr);
-        assert_eq!(resolve_app_locale_with_system("auto", "fr-FR"), AppLocale::Fr);
-        assert_eq!(resolve_app_locale_with_system("auto", "en-GB"), AppLocale::En);
-        assert_eq!(resolve_app_locale_with_system("auto", "es-MX"), AppLocale::Es);
-        assert_eq!(resolve_app_locale_with_system("auto", "de-DE"), AppLocale::En);
+        assert_eq!(
+            resolve_app_locale_with_system("auto", "fr-FR"),
+            AppLocale::Fr
+        );
+        assert_eq!(
+            resolve_app_locale_with_system("auto", "en-GB"),
+            AppLocale::En
+        );
+        assert_eq!(
+            resolve_app_locale_with_system("auto", "es-MX"),
+            AppLocale::Es
+        );
+        assert_eq!(
+            resolve_app_locale_with_system("auto", "de-DE"),
+            AppLocale::En
+        );
     }
 
     #[test]
@@ -475,7 +490,9 @@ mod tests {
         assert!(en.contains("always match the language of the user's latest message"));
         assert!(en.contains("French user message → reply and todos in French"));
         assert!(en.contains("Use English only when"));
-        assert!(!en.contains("write every user-facing reply, summary, plan update, and explanation in English"));
+        assert!(!en.contains(
+            "write every user-facing reply, summary, plan update, and explanation in English"
+        ));
 
         let fr = reply_language_policy(AppLocale::Fr);
         assert!(fr.contains("suis toujours la langue du dernier message"));

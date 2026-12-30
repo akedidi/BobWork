@@ -14,6 +14,7 @@ export type ChromeSnapshot = {
 const CHROME_TOOLS = new Set([
   'web_fetch',
   'browser_snapshot',
+  'chrome_capture_page',
   'chrome_read_front_tab',
   'chrome_open_url',
   'chrome_navigate',

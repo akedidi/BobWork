@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import ChatView, {
   appendThinkingText,
   coalesceActivityEvents,
   isThinkingContinuation,
   latestThinkingLine,
+  resolveDisplayedExecutionPlan,
   WorkingIndicator,
 } from './ChatView'
 import { useAppStore } from '../stores/appStore'
@@ -14,14 +15,19 @@ import { setTestLocale } from '../i18n'
 const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: any }) => unknown>(),
   sendMessage: vi.fn(),
+  answerBobAcpInput: vi.fn().mockResolvedValue(undefined),
+  stopTask: vi.fn().mockResolvedValue(undefined),
   getConversation: vi.fn(),
   getMessages: vi.fn(),
   getTasks: vi.fn(),
+  getTaskDetail: vi.fn(),
 }))
 
 function ConversationSwitcher() {
   const navigate = useNavigate()
-  return <button type="button" onClick={() => navigate('/chat/conv-2')}>Changer de conversation</button>
+  const location = useLocation()
+  const target = location.pathname.endsWith('/conv-1') ? '/chat/conv-2' : '/chat/conv-1'
+  return <button type="button" onClick={() => navigate(target)}>Changer de conversation</button>
 }
 
 vi.mock('@tauri-apps/api/event', () => ({
@@ -39,12 +45,14 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 vi.mock('../lib/ipc', () => ({
   sendMessage: mocks.sendMessage,
-  stopTask: vi.fn().mockResolvedValue(undefined),
+  stopTask: mocks.stopTask,
+  answerBobAcpInput: mocks.answerBobAcpInput,
+  setBobSessionMode: vi.fn().mockResolvedValue(undefined),
   getConversation: mocks.getConversation,
   getMessages: mocks.getMessages,
   createConversation: vi.fn(),
   updateConversation: vi.fn().mockResolvedValue(undefined),
-  getTaskDetail: vi.fn().mockResolvedValue(null),
+  getTaskDetail: mocks.getTaskDetail,
   cancelTask: vi.fn().mockResolvedValue(undefined),
   getTasks: mocks.getTasks,
   getBobModes: vi.fn().mockResolvedValue([
@@ -54,11 +62,13 @@ vi.mock('../lib/ipc', () => ({
   getProjects: vi.fn().mockResolvedValue([]),
   getSkills: vi.fn().mockResolvedValue([]),
   getPlugins: vi.fn().mockResolvedValue([]),
+  getCapabilityPacks: vi.fn().mockResolvedValue([]),
   getPlugin: vi.fn().mockResolvedValue(null),
   getIntegrationStatuses: vi.fn().mockResolvedValue([]),
   getMcpServers: vi.fn().mockResolvedValue([]),
   getDbConnections: vi.fn().mockResolvedValue([]),
   listBobSlashCommands: vi.fn().mockResolvedValue([]),
+  getIcaStatus: vi.fn().mockResolvedValue({ ready: false, agentProvider: 'bob', models: [] }),
   allowComposerAttachments: vi.fn(async (paths: string[]) =>
     paths.map(path => ({ path, isDirectory: false })),
   ),
@@ -110,6 +120,53 @@ describe('coalesceActivityEvents', () => {
       payload: { parameters: { path: 'rapport.md' }, result: 'Contenu chargé' },
     })
   })
+
+  it('keeps Agno operations as separate rows without protocol turns', () => {
+    const events = coalesceActivityEvents([{
+      sessionId: 'session-1', conversationId: 'conv-1', eventType: 'step',
+      title: 'Tour Agno', payload: { runtime: 'agno', turn: 1 },
+    }, {
+      sessionId: 'session-1', conversationId: 'conv-1', eventType: 'tool_started',
+      title: 'run_command', toolName: 'run_command',
+      payload: { tool_id: 'tool-1', parameters: { command: 'pnpm test' } },
+    }, {
+      sessionId: 'session-1', conversationId: 'conv-1', eventType: 'step',
+      title: 'Tour Agno', payload: { runtime: 'agno', turn: 2 },
+    }, {
+      sessionId: 'session-1', conversationId: 'conv-1', eventType: 'tool_started',
+      title: 'list_dir', toolName: 'list_dir',
+      payload: { tool_id: 'tool-2', parameters: { path: '.' } },
+    }])
+
+    expect(events.map(event => event.toolName)).toEqual(['run_command', 'list_dir'])
+  })
+})
+
+describe('resolveDisplayedExecutionPlan', () => {
+  it('prefers the completed persisted plan over a stale task snapshot after Agno finishes', () => {
+    const stale = {
+      id: 'designer-plan',
+      steps: [
+        { id: '1', title: 'Créer le brief', status: 'running' as const },
+        { id: '2', title: 'Générer le Design IR', status: 'pending' as const },
+        { id: '3', title: 'Créer la preview HTML', status: 'pending' as const },
+        { id: '4', title: 'Exporter le Sketch', status: 'pending' as const },
+      ],
+    }
+    const completed = {
+      ...stale,
+      steps: stale.steps.map(step => ({ ...step, status: 'completed' as const })),
+    }
+
+    expect(resolveDisplayedExecutionPlan(false, stale, completed, completed)).toEqual({
+      plan: completed,
+      live: false,
+    })
+    expect(resolveDisplayedExecutionPlan(true, stale, completed, completed)).toEqual({
+      plan: stale,
+      live: true,
+    })
+  })
 })
 
 describe('Chat live thinking', () => {
@@ -124,6 +181,7 @@ describe('Chat live thinking', () => {
     mocks.getConversation.mockReset().mockResolvedValue({ id: 'conv-1', title: 'Conversation de test', pinned: false })
     mocks.getMessages.mockReset().mockResolvedValue([])
     mocks.getTasks.mockReset().mockResolvedValue([])
+    mocks.getTaskDetail.mockReset().mockResolvedValue(null)
   })
 
   it('shows reasoning below the dotted loader while Bob is working', async () => {
@@ -275,6 +333,28 @@ describe('Chat live thinking', () => {
 
     expect(scrollIntoView).not.toHaveBeenCalled()
     expect(scrollArea.scrollTop).toBe(200)
+  })
+
+  it('répond à la question ACP dans le tour actif sans arrêter ni relancer Bob', async () => {
+    mocks.answerBobAcpInput.mockClear()
+    mocks.stopTask.mockClear()
+    render(<MemoryRouter initialEntries={['/chat/conv-1']}><Routes><Route path="/chat/:id" element={<ChatView />} /></Routes></MemoryRouter>)
+    const input = await screen.findByPlaceholderText('Sur quoi travailler ?')
+    fireEvent.change(input, { target: { value: 'Continue avec une question' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Envoyer le prompt' }))
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(mocks.listeners.has('bob-activity')).toBe(true))
+    await act(async () => {
+      await mocks.listeners.get('bob-activity')?.({ payload: {
+        sessionId: 'session-1', conversationId: 'conv-1', eventType: 'user_input_required',
+        title: 'User choice required', payload: { id: 'acp_input_123', acp: true, question: 'Continuer ?', options: ['Oui, continuer'] },
+      } })
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Oui, continuer' }))
+    await waitFor(() => expect(mocks.answerBobAcpInput).toHaveBeenCalledWith('session-1', 'acp_input_123', 'Oui, continuer'))
+    expect(mocks.stopTask).not.toHaveBeenCalled()
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByTestId('conversation-interaction')).not.toBeInTheDocument())
   })
 
   it('ne mélange jamais les événements d’outil avec le texte de la réponse', async () => {
@@ -645,6 +725,47 @@ describe('Chat live thinking', () => {
     await waitFor(() => {
       expect(screen.queryByRole('region', { name: 'Sous-agents de la tâche principale' })).not.toBeInTheDocument()
     })
+  })
+
+  it('restores Agno actions when returning to a running conversation', async () => {
+    mocks.getConversation.mockImplementation(async (conversationId: string) => ({
+      id: conversationId,
+      title: conversationId === 'conv-1' ? 'Conversation Agno' : 'Autre conversation',
+      pinned: false,
+    }))
+
+    render(
+      <MemoryRouter initialEntries={['/chat/conv-1']}>
+        <ConversationSwitcher />
+        <Routes><Route path="/chat/:id" element={<ChatView />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.change(await screen.findByPlaceholderText('Sur quoi travailler ?'), { target: { value: 'Lance la commande' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Envoyer le prompt' }))
+    await waitFor(() => expect(mocks.listeners.has('bob-activity')).toBe(true))
+
+    await act(async () => {
+      await mocks.listeners.get('bob-activity')?.({ payload: {
+        sessionId: 'session-1',
+        conversationId: 'conv-1',
+        eventType: 'tool_started',
+        toolName: 'run_command',
+        title: 'Commande Agno persistante',
+        payload: { tool_id: 'tool-1', parameters: { command: 'pnpm test' } },
+      } })
+    })
+    expect(screen.getByText('Commande Agno persistante')).toBeVisible()
+
+    mocks.getTasks.mockResolvedValue([{
+      id: 'task-1', conversationId: 'conv-1', state: 'running', bobProcessId: 'session-1',
+      updatedAt: '2026-09-23T10:00:00Z',
+    }])
+    fireEvent.click(screen.getByRole('button', { name: 'Changer de conversation' }))
+    await waitFor(() => expect(screen.queryByText('Commande Agno persistante')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Changer de conversation' }))
+    expect(await screen.findByText('Commande Agno persistante')).toBeVisible()
   })
 })
 

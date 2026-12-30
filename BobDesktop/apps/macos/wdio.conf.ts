@@ -1,6 +1,7 @@
 import type { Options } from '@wdio/types'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { mkdir, writeFile } from 'node:fs/promises'
 
 const e2eRoot = resolve(tmpdir(), 'bob-work-e2e')
 
@@ -8,6 +9,15 @@ export const config: Options.Testrunner = {
   runner: 'local',
   specs: ['./e2e/specs/**/*.e2e.ts'],
   maxInstances: 1,
+  afterTest: async (test, _context, result) => {
+    if (!result.error) return
+    const { browser } = await import('@wdio/globals')
+    const directory = resolve(process.env.BOB_WORK_UX_OUTPUT || 'e2e/results/ux', 'failures')
+    const name = test.title.replace(/[^a-z0-9]+/gi, '-').slice(0, 120)
+    await mkdir(directory, { recursive: true })
+    await browser.saveScreenshot(resolve(directory, `${name}.png`)).catch(() => undefined)
+    await writeFile(resolve(directory, `${name}.txt`), await browser.execute(() => document.body.innerText).catch(() => 'Fenêtre indisponible'))
+  },
   services: [[
     '@wdio/tauri-service',
     {
@@ -33,7 +43,7 @@ export const config: Options.Testrunner = {
   capabilities: [{
     browserName: 'tauri',
     'tauri:options': {
-      application: resolve(import.meta.dirname, 'src-tauri', 'target', 'e2e', 'release', 'bob-work'),
+      application: process.env.BOB_WORK_E2E_BINARY || resolve(import.meta.dirname, 'src-tauri', 'target', 'e2e', 'release', 'bob-work'),
     },
   }],
   // The embedded macOS provider does not use tauri-driver. Service 1.3 still

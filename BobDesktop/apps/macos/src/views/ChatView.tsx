@@ -1,44 +1,51 @@
+import { BobSessionMetrics, BobSessionClosure, BobCompactionPolicy } from '../components/BobSessionMetrics'
 import { PdfViewer } from '../components/PdfViewer/PdfViewer'
 // ============================================================
 // Bob Work – ChatView
 // Conversations réelles : IPC → DB → streaming Tauri events
 // ============================================================
 
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type ComponentPropsWithoutRef, type MutableRefObject } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, type ComponentPropsWithoutRef, type DragEvent, type MutableRefObject } from 'react'
 import { useParams, useLocation, useNavigate } from 'react-router-dom'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { stat } from '@tauri-apps/plugin-fs'
 import {
-  Bot, Check, CircleAlert, Copy, Database, FilePlus2, FilePenLine, FileSearch,
-  FileX2, Globe2, MousePointer2, Pencil, Search, Terminal, Wrench, ChevronRight,
+  Bot, Check, CircleAlert, Copy, Database, FilePlus2, FilePenLine, FileSearch, RotateCcw,
+  FileX2, Globe2, GripVertical, MousePointer2, Pencil, Search, Terminal, Wrench, ChevronRight,
 } from 'lucide-react'
-import Composer from '../components/Composer/Composer'
+import Composer, { type ComposerAgentRuntime } from '../components/Composer/Composer'
 import type { ComposerDraftRequest } from '../components/Composer/Composer'
 import { ApprovalOverlay } from '../components/Approval/ApprovalOverlay'
-import WorkspacePanel, { type PanelActivity, type PreviewRequest } from '../components/WorkspacePanel/WorkspacePanel'
+import { CodeReviewDialog, RestoreConversationDialog } from '../components/CodeWorkbench/CodeWorkbench'
+import WorkspacePanel, { type PanelActivity, type PanelResource, type PreviewRequest } from '../components/WorkspacePanel/WorkspacePanel'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { taskApprovalSnapshot } from '../components/Composer/ComposerPermissionsMenu'
+import { taskPermissionIdsForMode } from '../lib/taskPermissions'
 import {
-  sendMessage, stopTask,
+  sendMessage, stopTask, setBobSessionMode, answerBobAcpInput, getRestoreTargets,
   getConversation, getMessages, createConversation, updateConversation, getTaskDetail, cancelTask, getTasks, getPlugin,
+  getPlugins, getSkills, getCapabilityPacks,
   rewindConversationFromMessage,
   registerExternalArtifact,
   getCodeGraphSuggestion, installExternalRuntime,
   prepareFilePreview,
 } from '../lib/ipc'
 import { LoadErrorBanner } from '../components/LoadErrorBanner'
-import type { ConversationChoice, ConversationInteraction, FileChange, MessageAttachment, MessageSource, TaskDetail, ToolUse } from '@bob-work/shared-types'
-import { localeToBcp47, useI18n, useT } from '../i18n'
+import type { BobSlashCommand, ConversationChoice, ConversationInteraction, FileChange, MessageAttachment, MessageSource, TaskDetail, ToolUse } from '@bob-work/shared-types'
+import { acpCommandsFromPayload } from '../lib/bobAcp'
+import { getActiveLocale, localeToBcp47, useI18n, useT } from '../i18n'
+import { translate } from '../i18n/translate'
 import { errorMessage } from '../lib/errorMessage'
-import { formatMessageTimestamp, normalizeAssistantMarkdown } from '@bob-work/chat-display'
+import { formatMessageTimestamp, normalizeAssistantMarkdown, sessionExecutionStatus } from '@bob-work/chat-display'
 export { normalizeAssistantMarkdown } from '@bob-work/chat-display'
 import { isActiveTaskState, latestActiveTaskForConversation } from '../lib/activeTasks'
 import { useAppStore, useConversationStore } from '../stores/appStore'
 import { useConversationUpdated, useConversationMessagesChanged, useTaskUpdated, useBobSessionDone } from '../hooks/useTauriEvents'
 import { extractLocalFilePaths, fileNameFromPath, linkifyLocalFilePaths, normalizeLocalFilePathKey, preferAbsoluteLocalPath, resolveDurableLocalPath } from '../lib/localFilePaths'
 import { PluginIcon, iconForFileName } from '../components/PluginIcon'
+import { PromptRichContent, type PromptCapabilityDescriptor, type PromptCapabilityKind } from '../components/PromptCapabilityToken'
 import { ChromeSnapshotCard } from '../components/ChromeSnapshot/ChromeSnapshotCard'
 import { INLINE_IMAGE_EXT, INLINE_VISUALIZATION_EXT } from "../constants/fileTypes"
 import { extractChromeSnapshot, upsertChromeSnapshot, type ChromeSnapshot } from '../lib/chromeSnapshot'
@@ -46,11 +53,12 @@ import { useAppDialog } from '../components/AppDialog'
 import { SubagentStatusPanel, taggedSubagentReasoningId } from '../components/SubagentStatus/SubagentStatusPanel'
 import { FittedHtmlFrame } from '../components/FittedHtmlFrame'
 import { ConversationMapCard } from '../components/Map/ConversationMapCard'
+import { McpAppCard, mcpAppsFromActivities, withPersistedMcpApps } from '../components/McpApps/McpAppCard'
 import { mapSpecsFromActivities } from '../lib/mapSpec'
 import { ExecutionPlanCard } from '../components/ExecutionPlan/ExecutionPlanCard'
-import { executionPlanFromActivities } from '../lib/executionPlan'
+import { executionPlanFromActivities, type ExecutionPlan } from '../lib/executionPlan'
 import bobAvatarIcon from '../assets/bob-avatar.png'
-import { mergeVisibleMessages } from '../lib/chatUtils'
+import { collapseAssistantRetries, mergeVisibleMessages, messagesAfterSendFailure, retainTransientSendErrors, sanitizeAssistantContent } from '../lib/chatUtils'
 import {
   isGenericFinishedTitleRaw,
   localizeActivityTitle,
@@ -63,6 +71,21 @@ function sourcesFromLocalPaths(content: string): MessageSource[] {
     title: fileNameFromPath(path),
     path,
   }))
+}
+
+export function resolveDisplayedExecutionPlan(
+  running: boolean,
+  activityPlan: ExecutionPlan | null,
+  conversationPlan: ExecutionPlan | null,
+  messagePlan: ExecutionPlan | null,
+): { plan: ExecutionPlan | null; live: boolean } {
+  if (running && activityPlan) return { plan: activityPlan, live: true }
+  // Once the run is over, a persisted terminal snapshot is newer than the
+  // task event list, whose last todo_write may still say in_progress.
+  return {
+    plan: conversationPlan ?? messagePlan ?? activityPlan,
+    live: false,
+  }
 }
 
 /** Paths cited in a user prompt are instructions, not created files. */
@@ -258,6 +281,8 @@ interface BobSessionDoneEvent {
   fileChanges?: FileChange[]
   workspacePath?: string
   cancelled?: boolean
+  awaitingPermission?: boolean
+  agentProvider?: 'bob' | 'ica' | string
 }
 
 interface BobActivityEvent {
@@ -310,6 +335,10 @@ interface QueuedPrompt {
   projectId?: string
   resumeTaskId?: string
   queuedAt: string
+  agentProvider?: 'bob' | 'ica'
+  icaEndpointKind?: 'ica' | 'ollama' | 'custom'
+  icaModel?: string
+  icaReasoningEffort?: string
 }
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -376,21 +405,37 @@ export function interactionFromActivity(event: BobActivityEvent): ConversationIn
 }
 
 export function conversationTitleForMode(mode: string): string {
-  if (mode === 'skill_builder') return 'Création de skill'
-  if (mode === 'plugin_builder') return 'Création de plugin'
+  if (mode === 'skill_builder') return translate(getActiveLocale(), 'chat.createSkill')
+  if (mode === 'plugin_builder') return translate(getActiveLocale(), 'chat.createPlugin')
   return ''
 }
 
 export function isPlaceholderConversationTitle(title: string): boolean {
-  return ['', 'Nouvelle conversation', 'Nouveau chat'].includes(title.trim())
+  return [
+    '',
+    'Nouvelle conversation',
+    'Nouveau chat',
+    'New conversation',
+    'Nueva conversación',
+  ].includes(title.trim())
 }
 
 // ── Component ─────────────────────────────────────────────────
 
-export default function ChatView() {
+export default function ChatView({
+  conversationId,
+  moves = false,
+  composerHint = null,
+}: {
+  conversationId?: string
+  moves?: boolean
+  /** When set (unique key), prefill the composer — used by Bot hub actions. */
+  composerHint?: { key: string; text: string } | null
+} = {}) {
   const t = useT()
   const dialog = useAppDialog()
-  const { id } = useParams<{ id?: string }>()
+  const { id: routeConversationId } = useParams<{ id?: string }>()
+  const id = conversationId ?? routeConversationId
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -407,11 +452,17 @@ export default function ChatView() {
   const setMsgs = useCallback((updater: Msg[] | ((prev: Msg[]) => Msg[])) => {
     if (convId) setConversationStoreMsgs(convId, updater)
   }, [convId, setConversationStoreMsgs])
+  const awaitingPermissionRef = useRef(false)
   const [isRunning, setIsRunning] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [taskId, setTaskId] = useState<string | null>(null)
   const [taskDetail, setTaskDetail] = useState<TaskDetail | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
+  const [panelUsed, setPanelUsed] = useState(false)
+  const [panelSection, setPanelSection] = useState<'activity' | 'files'>('activity')
+  const [sectionRequest, setSectionRequest] = useState<{ id: number; tab: 'activity' | 'files' }>()
+  useEffect(() => { if (panelOpen) setPanelUsed(true) }, [panelOpen])
+  const showPanelSection = (tab: 'activity' | 'files') => { setPanelSection(tab); setSectionRequest({ id: Date.now(), tab }); setPanelOpen(true) }
   const [previewRequest, setPreviewRequest] = useState<PreviewRequest | null>(null)
   const [activities, setActivities] = useState<BobActivityEvent[]>([])
   const [conversationPlanActivities, setConversationPlanActivities] = useState<BobActivityEvent[]>([])
@@ -424,9 +475,78 @@ export default function ChatView() {
   const [loadError, setLoadError] = useState<unknown>(null)
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const [bobMode, setBobMode] = useState('agent')
+  const [acpCommands, setAcpCommands] = useState<BobSlashCommand[] | undefined>()
+  const [acpActive, setAcpActive] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [restoreMessageId, setRestoreMessageId] = useState<string | null>(null)
+  const [restoreTargets, setRestoreTargets] = useState<string[]>([])
+  const [restoreNotice, setRestoreNotice] = useState('')
   const [interaction, setInteraction] = useState<ConversationInteraction | null>(null)
   const [interactionBusy, setInteractionBusy] = useState(false)
   const [homeDir, setHomeDir] = useState('')
+  const [messageCapabilities, setMessageCapabilities] = useState<PromptCapabilityDescriptor[]>([])
+
+  useEffect(() => {
+    setReviewOpen(false); setRestoreMessageId(null); setRestoreNotice(''); setRestoreTargets([])
+  }, [convId])
+  useEffect(() => {
+    let disposed = false
+    if (isRunning) { setRestoreNotice(''); return }
+    void (async () => {
+      try { const targets = convId && !convId.startsWith('ephemeral-') ? await getRestoreTargets(convId) : []; if (!disposed) setRestoreTargets(targets) }
+      catch { if (!disposed) setRestoreTargets([]) }
+    })()
+    return () => { disposed = true }
+  }, [convId, isRunning, msgs.length])
+
+  useEffect(() => {
+    if (!composerHint?.key) return
+    setComposerDraftRequest({ key: composerHint.key, text: composerHint.text })
+  }, [composerHint?.key, composerHint?.text])
+
+  useEffect(() => {
+    let cancelled = false
+    void Promise.all([
+      getPlugins().catch(() => []),
+      getSkills().catch(() => []),
+      getCapabilityPacks().catch(() => []),
+    ]).then(([plugins, skills, packs]) => {
+      if (cancelled) return
+      const descriptors: PromptCapabilityDescriptor[] = []
+      for (const plugin of plugins) {
+        descriptors.push({ kind: 'plugin', id: plugin.id, label: plugin.name })
+      }
+      for (const skill of skills) {
+        descriptors.push({ kind: 'skill', id: skill.slug, label: skill.name, icon: skill.icon })
+        // Capability-pack skills are projected on disk with `--` in their
+        // slug, while persisted prompt mentions use the canonical `pack/id`
+        // form. Keep both aliases so legacy messages recover the right token
+        // boundary instead of swallowing the plain text that follows it.
+        if (skill.slug.includes('--')) {
+          descriptors.push({
+            kind: 'skill',
+            id: skill.slug.split('--').join('/'),
+            label: skill.name,
+            icon: skill.icon,
+          })
+        }
+      }
+      const supportedKinds = new Set<PromptCapabilityKind>(['skill', 'agent', 'team', 'workflow', 'integration', 'mcp'])
+      for (const pack of packs) {
+        for (const component of pack.components) {
+          if (!supportedKinds.has(component.kind as PromptCapabilityKind)) continue
+          descriptors.push({
+            kind: component.kind as PromptCapabilityKind,
+            id: component.id,
+            label: component.name,
+            detail: component.description,
+          })
+        }
+      }
+      setMessageCapabilities(descriptors)
+    })
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -454,7 +574,17 @@ export default function ChatView() {
   const pendingInteractionPromptRef = useRef<QueuedPrompt | null>(null)
   const activitiesRef = useRef<BobActivityEvent[]>([])
 
+  const clearConversationActivities = useCallback((conversationId: string | null | undefined) => {
+    if (!conversationId) return
+    setActivities(current => {
+      const next = current.filter(activity => activity.conversationId !== conversationId)
+      activitiesRef.current = next
+      return next
+    })
+  }, [])
+
   const displayConversationScope = id ?? convId ?? '__new_conversation__'
+  const preserveProactiveReplies = moves || displayConversationScope.startsWith('moves-chat-')
   const visibleOptimisticTurns = useMemo(() => optimisticUserTurns.filter(message =>
     message.conversationId === displayConversationScope
     || (!id && message.conversationId === '__new_conversation__')
@@ -462,6 +592,10 @@ export default function ChatView() {
   const visibleMsgs = useMemo(
     () => mergeVisibleMessages(msgs, visibleOptimisticTurns),
     [msgs, visibleOptimisticTurns],
+  )
+  const renderedMsgs = useMemo(
+    () => collapseAssistantRetries(visibleMsgs, isRunning, preserveProactiveReplies),
+    [isRunning, visibleMsgs, preserveProactiveReplies],
   )
 
   useEffect(() => {
@@ -525,14 +659,14 @@ export default function ChatView() {
       editingTitleRef.current = false
       setConversationPinned(false)
       setConversationProjectId(routeState?.projectId)
-      activitiesRef.current = []
-      setActivities([])
       setConversationPlanActivities([])
       setThinkingText('')
       setTaskId(null)
       setTaskDetail(null)
       setSessionId(null)
       setBobMode('agent')
+    setAcpCommands(undefined)
+    setAcpActive(false)
       runningRef.current = false
       activeSessionRef.current = null
       setIsRunning(false)
@@ -549,12 +683,11 @@ export default function ChatView() {
     // interaction can never reuse the previous conversation's mode/project.
     setConversationProjectId(routeState?.projectId)
     setBobMode('agent')
-    // Activity is live, conversation-scoped state. Never let the previous
-    // conversation's tools or sub-agents flash while this history is loading.
-    if (!ownsInFlightPromptAtNavigation) {
-      activitiesRef.current = []
-      setActivities([])
-    }
+    setAcpCommands(undefined)
+    setAcpActive(false)
+    // Live activity is kept per conversation. The visible list is scoped below,
+    // so switching routes cannot flash another conversation's tools and returning
+    // to an active Agno run restores the actions that were already displayed.
     setConversationPlanActivities([])
     useAppStore.getState().markConversationRead(id)
     setConversationPinned(false)
@@ -688,8 +821,7 @@ export default function ChatView() {
             activities: activitiesFromToolsUsed(m.toolsUsed),
           }
         }))
-        activitiesRef.current = []
-        setActivities([])
+        clearConversationActivities(convId)
         setTaskDetail(null)
         setTaskId(null)
       }).catch(error => {
@@ -699,10 +831,10 @@ export default function ChatView() {
       if (disposed) fn(); else unlisten = fn
     })
     return () => { disposed = true; unlisten?.() }
-  }, [convId, editingMessageId])
+  }, [clearConversationActivities, convId, editingMessageId])
 
   // ── Handle initial prompt from HomeView ──────────────────────
-  const routeState = location.state as { initialPrompt?: string; mode?: string; attachmentPaths?: string[]; projectId?: string; resumeTaskId?: string; focusComposer?: boolean } | null
+  const routeState = location.state as { initialPrompt?: string; mode?: string; attachmentPaths?: string[]; projectId?: string; resumeTaskId?: string; focusComposer?: boolean; agentProvider?: 'bob' | 'ica'; icaEndpointKind?: 'ica' | 'ollama' | 'custom'; icaModel?: string; icaReasoningEffort?: 'low' | 'medium' | 'high' } | null
   const initialPrompt = routeState?.initialPrompt
   const initialMode = routeState?.mode ?? 'agent'
   const initialHandledKey = useRef<string | null>(null)
@@ -715,7 +847,16 @@ export default function ChatView() {
     }
     if (initialPrompt && initialHandledKey.current !== location.key) {
       initialHandledKey.current = location.key
-      handleSend(initialPrompt, initialMode, routeState?.attachmentPaths ?? [], routeState?.projectId, routeState?.resumeTaskId)
+      handleSend(
+        initialPrompt,
+        initialMode,
+        routeState?.attachmentPaths ?? [],
+        routeState?.projectId,
+        routeState?.agentProvider
+          ? { agentProvider: routeState.agentProvider, icaEndpointKind: routeState.icaEndpointKind, icaModel: routeState.icaModel, icaReasoningEffort: routeState.icaReasoningEffort }
+          : undefined,
+        routeState?.resumeTaskId,
+      )
     }
   }, [initialPrompt, location.key])
 
@@ -764,24 +905,37 @@ export default function ChatView() {
 
   // ── Subscribe to Tauri Bob events ────────────────────────────
   const subscribeToSession = useCallback(async (conversationId: string) => {
+    awaitingPermissionRef.current = false
 
     const matchesActiveSession = (payload: { sessionId: string; conversationId: string }) => {
       if (payload.conversationId !== conversationId) return false
+      // Token/activity delivery can lag behind session completion, especially
+      // through Agno and OpenAI-compatible routers. Never let a late event
+      // resurrect a completed run or steal ownership from the next queued run.
+      if (completedSessionsRef.current.has(payload.sessionId)) return false
       const active = activeSessionRef.current
       if (!active || active.conversationId !== conversationId) {
+        awaitingPermissionRef.current = false
         activeSessionRef.current = { conversationId, sessionId: payload.sessionId }
         runningRef.current = true
         setIsRunning(true)
         setSessionId(payload.sessionId)
         return true
       }
-      if (!active.sessionId || payload.sessionId === active.sessionId) return true
-      // Follow-up run after « Autoriser une fois » / « Autoriser le groupe ».
-      activeSessionRef.current = { conversationId, sessionId: payload.sessionId }
-      runningRef.current = true
-      setIsRunning(true)
-      setSessionId(payload.sessionId)
-      return true
+      if (payload.sessionId === active.sessionId) return true
+      if (!active.sessionId) {
+        // Permission approval starts a fresh backend session after the blocked
+        // one was cancelled. Adopt that explicit continuation once.
+        awaitingPermissionRef.current = false
+        activeSessionRef.current = { conversationId, sessionId: payload.sessionId }
+        runningRef.current = true
+        setIsRunning(true)
+        setSessionId(payload.sessionId)
+        return true
+      }
+      // A different non-empty session is still authoritative. Follow-up runs
+      // are adopted after cancellation clears its id to an empty string.
+      return false
     }
 
     // bob-token: streaming chunk
@@ -842,6 +996,15 @@ export default function ChatView() {
 
     const unActivity = await listen<BobActivityEvent>('bob-activity', event => {
       if (!matchesActiveSession(event.payload)) return
+      if (event.payload.eventType === 'transport_ready') setAcpActive(true)
+      if (event.payload.eventType === 'available_commands_update') {
+        const catalog = acpCommandsFromPayload(event.payload.payload)
+        if (catalog !== null) setAcpCommands(catalog)
+      }
+      if (event.payload.eventType === 'current_mode_update' && event.payload.payload?.changed === true) {
+        const next = event.payload.payload.currentModeId
+        if (typeof next === 'string') setBobMode(next)
+      }
       const requestedInteraction = interactionFromActivity(event.payload)
       if (requestedInteraction) setInteraction(requestedInteraction)
       setActivities(current => {
@@ -852,16 +1015,12 @@ export default function ChatView() {
         activitiesRef.current = next
         return next
       })
-      const { eventType, content, title, toolName } = event.payload
+      if (event.payload.eventType === 'session_started' || event.payload.eventType === 'session_resumed') awaitingPermissionRef.current = false
+      const { eventType, content } = event.payload
       if (eventType === 'analysis' && content) {
         if (!taggedSubagentReasoningId(event.payload.payload)) {
           setThinkingText(current => appendThinkingText(current, content))
         }
-      } else if (eventType === 'tool_started') {
-        const line = title || (toolName ? `Outil ${toolName}` : 'Outil en cours…')
-        setThinkingText(current => appendThinkingText(current, line))
-      } else if (eventType === 'step' && content) {
-        setThinkingText(current => appendThinkingText(current, content))
       }
       const snapshot = extractChromeSnapshot(event.payload)
       if (snapshot) {
@@ -880,7 +1039,9 @@ export default function ChatView() {
       if (event.payload.conversationId !== conversationId) return
       const active = activeSessionRef.current
       if (active?.sessionId && event.payload.sessionId !== active.sessionId) return
-      if (event.payload.cancelled) {
+      setAcpActive(false)
+      awaitingPermissionRef.current = sessionExecutionStatus(event.payload) === 'awaiting_approval'
+      if (['cancelled', 'awaiting_approval'].includes(sessionExecutionStatus(event.payload))) {
         if (active?.sessionId === event.payload.sessionId) {
           activeSessionRef.current = { conversationId, sessionId: '' }
           // Stop the spinner while an approval card is waiting. A follow-up
@@ -894,10 +1055,22 @@ export default function ChatView() {
       }
 
       const { success, fullOutput, error } = event.payload
-      const completedActivities = activitiesRef.current.filter(activity => (
+      const persistedDetail = event.payload.taskId ? await getTaskDetail(event.payload.taskId).catch(() => null) : null
+      const persistedAppActivities: BobActivityEvent[] = (persistedDetail?.events ?? []).map(activity => ({
+        sessionId: event.payload.sessionId,
+        conversationId,
+        taskId: activity.taskId,
+        eventType: activity.eventType,
+        title: activity.title,
+        content: activity.content,
+        toolName: activity.toolName,
+        payload: activity.payload,
+        receivedAt: activity.createdAt,
+      }))
+      const completedActivities = withPersistedMcpApps(activitiesRef.current.filter(activity => (
         activity.conversationId === event.payload.conversationId
         && (!activity.sessionId || activity.sessionId === event.payload.sessionId)
-      ))
+      )), persistedAppActivities)
       // Older Bob Shell builds do not always emit their final `run_finished`
       // event. Preserve the successful session result with the assistant turn
       // so the last plan snapshot is finalized now and after history reload.
@@ -905,20 +1078,29 @@ export default function ChatView() {
         success
         && !event.payload.cancelled
         && !completedActivities.some(activity => activity.eventType === 'user_input_required')
-        && !completedActivities.some(activity => activity.eventType === 'run_finished')
+        && !completedActivities.some(activity => (
+          activity.eventType === 'run_finished' || activity.eventType === 'session_completed'
+        ))
       ) {
         completedActivities.push({
           sessionId: event.payload.sessionId,
           conversationId: event.payload.conversationId,
           taskId: event.payload.taskId,
           eventType: 'session_completed',
-          title: 'Tâche terminée',
+          title: t('chat.activity.taskFinished'),
           payload: { status: 'success' },
           receivedAt: new Date().toISOString(),
         })
       }
       completedSessionsRef.current.add(event.payload.sessionId)
+      // Bound the late-event tombstones for long-lived conversations.
+      if (completedSessionsRef.current.size > 64) {
+        const oldest = completedSessionsRef.current.values().next().value
+        if (oldest) completedSessionsRef.current.delete(oldest)
+      }
       activeSessionRef.current = null
+      // User is watching this conversation: clear the sidebar pastille.
+      useAppStore.getState().markConversationRead(conversationId)
 
       // Only backend-verified deliverables become trusted message sources.
       // Paths merely printed by the model are still used to rewrite markdown
@@ -945,7 +1127,7 @@ export default function ChatView() {
             return { content, error: undefined, state: 'error', sources }
           }
           return {
-            content: content || errorText || '(Pas de réponse)',
+            content: content || errorText || t('chat.noResponse'),
             error: content && errorText ? errorText : undefined,
             state: success || content ? 'done' : 'error',
             sources,
@@ -980,8 +1162,7 @@ export default function ChatView() {
       runningRef.current = false
       setSessionId(null)
       setThinkingText('')
-      activitiesRef.current = []
-      setActivities([])
+      clearConversationActivities(conversationId)
 
       const completedTaskId = event.payload.taskId
       if (completedTaskId) {
@@ -996,7 +1177,7 @@ export default function ChatView() {
     // execution of subscribeToSession before we swap to the new ones.
     unlistenRef.current.forEach(fn => fn())
     unlistenRef.current = [unToken, unActivity, unDone]
-  }, [setConversationStoreMsgs])
+  }, [clearConversationActivities, setConversationStoreMsgs, t])
 
   useEffect(() => {
     if (!convId) return
@@ -1013,7 +1194,7 @@ export default function ChatView() {
     let unlisten: (() => void) | null = null
     listen<string>('task-updated', event => {
       getTasks()
-        .then(allTasks => {
+        .then(async allTasks => {
           if (disposed) return
           const activeTask = latestActiveTaskForConversation(allTasks, convId)
           if (activeTask?.bobProcessId && isActiveTaskState(activeTask.state)) {
@@ -1032,45 +1213,92 @@ export default function ChatView() {
           if (!taskId || event.payload !== taskId) return
           const updatedTask = allTasks.find(task => task.id === taskId)
           if (!updatedTask || isActiveTaskState(updatedTask.state)) return
+          // Rehydrate before releasing the queue. Releasing first lets the next
+          // prompt start while this fallback replaces the message store, which
+          // can visually erase that queued prompt.
+          const messages = await getMessages(convId).catch(() => null)
+          if (disposed || !messages) return
+          setConversationStoreMsgs(convId, messages.map(message => {
+            const role = (message.author === 'user' ? 'user' : 'assistant') as 'user' | 'assistant'
+            return {
+              id: message.id,
+              role,
+              content: message.content,
+              ts: message.createdAt,
+              state: 'done' as const,
+              persisted: true,
+              attachments: message.attachments,
+              sources: message.sources,
+              fileChanges: message.fileChanges,
+              activities: activitiesFromToolsUsed(message.toolsUsed),
+            }
+          }))
+          const completedSessionId = activeSessionRef.current?.sessionId
+          if (completedSessionId) completedSessionsRef.current.add(completedSessionId)
           runningRef.current = false
           setIsRunning(false)
           setSessionId(null)
           activeSessionRef.current = null
           setThinkingText('')
-          activitiesRef.current = []
-          setActivities([])
-          // The final session event can race with listener registration. The
-          // terminal task state is authoritative, so replace any stale
-          // "Réflexion" placeholder with messages already persisted by Rust.
-          getMessages(convId).then(messages => {
-            if (disposed) return
-            setConversationStoreMsgs(convId, messages.map(message => {
-              const role = (message.author === 'user' ? 'user' : 'assistant') as 'user' | 'assistant'
-              return {
-                id: message.id,
-                role,
-                content: message.content,
-                ts: message.createdAt,
-                state: 'done' as const,
-                persisted: true,
-                attachments: message.attachments,
-                sources: message.sources,
-                fileChanges: message.fileChanges,
-                activities: activitiesFromToolsUsed(message.toolsUsed),
-              }
-            }))
-          }).catch(error => {
-            if (!disposed) setLoadError(error)
-          })
+          clearConversationActivities(convId)
         })
         .catch(() => {})
     }).then(fn => {
       if (disposed) fn(); else unlisten = fn
     })
     return () => { disposed = true; unlisten?.() }
-  }, [convId, taskId])
+  }, [clearConversationActivities, convId, taskId])
+
+  // Feedback loop for a missed Tauri/model terminal event. Persisted task
+  // state is the final authority and can settle both the spinner and queue.
+  useEffect(() => {
+    if (!isRunning || !convId || !taskId || convId.startsWith('ephemeral-')) return
+    let disposed = false
+    let reconciling = false
+    const reconcile = async () => {
+      if (disposed || reconciling || !runningRef.current) return
+      reconciling = true
+      try {
+        const tasks = await getTasks()
+        const task = tasks.find(candidate => candidate.id === taskId)
+        if (!task || isActiveTaskState(task.state)) return
+        const messages = await getMessages(convId)
+        if (disposed || activeSessionRef.current?.conversationId !== convId) return
+        setConversationStoreMsgs(convId, messages.map(message => ({
+          id: message.id,
+          role: (message.author === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+          content: message.content,
+          ts: message.createdAt,
+          state: 'done' as const,
+          persisted: true,
+          attachments: message.attachments,
+          sources: message.sources,
+          fileChanges: message.fileChanges,
+          activities: activitiesFromToolsUsed(message.toolsUsed),
+        })))
+        const completedSessionId = activeSessionRef.current?.sessionId
+        if (completedSessionId) completedSessionsRef.current.add(completedSessionId)
+        activeSessionRef.current = null
+        runningRef.current = false
+        setIsRunning(false)
+        setSessionId(null)
+        setThinkingText('')
+        clearConversationActivities(convId)
+      } catch {
+        // A transient read failure is retried on the next interval.
+      } finally {
+        reconciling = false
+      }
+    }
+    const timer = window.setInterval(() => { void reconcile() }, 2_500)
+    return () => {
+      disposed = true
+      window.clearInterval(timer)
+    }
+  }, [clearConversationActivities, convId, isRunning, setConversationStoreMsgs, taskId])
 
   const openPreview = useCallback((target: string, title?: string, kind?: 'file' | 'web') => {
+    if (/^\/chat\/[A-Za-z0-9-]+$/.test(target)) { navigate(target); return }
     const durable = kind === 'web' || !homeDir
       ? target
       : (resolveDurableLocalPath(target, homeDir) || target)
@@ -1107,7 +1335,7 @@ export default function ChatView() {
     runningRef.current = true
     setIsRunning(true)
     setThinkingText(t('chat.analyzingRequest'))
-    const { text, mode, attachmentPaths, projectId, resumeTaskId } = prompt
+    const { text, mode, attachmentPaths, projectId, resumeTaskId, agentProvider, icaEndpointKind, icaModel, icaReasoningEffort } = prompt
 
     // Render the user's intent immediately. Conversation creation can involve
     // the local database/keychain and must not leave a clicked suggestion or
@@ -1123,8 +1351,7 @@ export default function ChatView() {
       attachments: attachmentPaths.map((path, index) => ({ id: `attachment-${index}`, name: path.split('/').pop() || path, size: 0, type: 'file', path })),
     }
     setOptimisticUserTurns(current => mergeVisibleMessages(current, [userMsg]))
-    activitiesRef.current = []
-    setActivities([])
+    clearConversationActivities(convId ?? id ?? '__new_conversation__')
     setTaskDetail(null)
 
     // Ensure we have a conversation
@@ -1138,7 +1365,7 @@ export default function ChatView() {
           title: isPlaceholderConversationTitle(convTitle)
             ? (conversationTitleForMode(builderMode ?? mode) || convTitle)
             : convTitle,
-          conversationType: mode === 'agent' || mode === 'plan' ? 'work' : 'chat',
+          conversationType: mode === 'agent' || mode === 'plan' || mode === 'orchestrator' ? 'work' : 'chat',
           businessMode: mode,
           bobMode: mode,
           projectId,
@@ -1174,7 +1401,7 @@ export default function ChatView() {
     activeSessionRef.current = { conversationId: cid, sessionId: null }
     setConversationStoreMsgs(cid, prev => mergeVisibleMessages(prev, [userMsg]))
 
-    if (!cid.startsWith('ephemeral-') && id !== cid) {
+    if (!moves && !cid.startsWith('ephemeral-') && id !== cid) {
       // Update URL without re-mounting. The optimistic prompt is already stored
       // under the definitive conversation id before the history load begins.
       navigate(`/chat/${cid}`, { replace: true, state: null })
@@ -1206,7 +1433,7 @@ export default function ChatView() {
             setConversationStoreMsgs(cid, prev => [...prev, {
               id: `permission-${Date.now()}`,
               role: 'assistant',
-              content: `Exécution annulée : le plugin ${plugin.name} n’a pas été autorisé.`,
+              content: t('chat.pluginNotAuthorized', { name: plugin.name }),
               ts: new Date().toISOString(),
               state: 'error',
             }])
@@ -1232,7 +1459,11 @@ export default function ChatView() {
         attachmentPaths,
         resumeTaskId,
         approvedPluginIds,
-        taskApproval: taskApprovalSnapshot(),
+        taskApproval: taskApprovalSnapshot(taskPermissionIdsForMode(mode)),
+        agentProvider,
+        icaEndpointKind,
+        icaModel,
+        icaReasoningEffort,
       })
 
       setConversationStoreMsgs(cid, prev => prev.map(m =>
@@ -1243,7 +1474,7 @@ export default function ChatView() {
       ))
 
       setTaskId(result.taskId)
-      if (completedSessionsRef.current.delete(result.sessionId)) {
+      if (completedSessionsRef.current.has(result.sessionId)) {
         setSessionId(null)
       } else {
         activeSessionRef.current = { conversationId: cid, sessionId: result.sessionId }
@@ -1255,20 +1486,13 @@ export default function ChatView() {
       unlistenRef.current.forEach(fn => fn())
       unlistenRef.current = []
       const errorText = errorMessage(err)
-      setConversationStoreMsgs(cid, prev => {
-        const withoutDuplicateErrors = prev.filter(message =>
-          !(message.role === 'assistant' && message.state === 'error' && message.content === `Erreur : ${errorText}`))
-        return [...withoutDuplicateErrors, {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: `Erreur : ${errorText}`,
-          ts: new Date().toISOString(),
-          state: 'error',
-        }, {
-          ...userMsg,
-          persisted: true,
-        }]
-      })
+      setConversationStoreMsgs(cid, prev => messagesAfterSendFailure(
+        prev,
+        userMsg,
+        `Erreur : ${errorText}`,
+        `err-${Date.now()}`,
+        new Date().toISOString(),
+      ))
       setOptimisticUserTurns(current => current.filter(message => message.id !== userMsg.id))
       if (!cid.startsWith('ephemeral-')) {
         void getMessages(cid).then(messages => {
@@ -1281,16 +1505,16 @@ export default function ChatView() {
             persisted: true,
             attachments: m.attachments,
           }))
-          setConversationStoreMsgs(cid, () => loaded)
+          setConversationStoreMsgs(cid, current => retainTransientSendErrors(loaded, current))
         }).catch(() => undefined)
       }
       runningRef.current = false
       setIsRunning(false)
       setThinkingText('')
     }
-  }, [builderMode, convId, displayConversationScope, id, navigate, replaceQueue, setConversationStoreMsgs, subscribeToSession, t])
+  }, [builderMode, clearConversationActivities, convId, displayConversationScope, id, navigate, replaceQueue, setConversationStoreMsgs, subscribeToSession, t])
 
-  const handleSend = useCallback((text: string, mode: string, attachmentPaths: string[] = [], projectId?: string, resumeTaskId?: string) => {
+  const handleSend = useCallback((text: string, mode: string, attachmentPaths: string[] = [], projectId?: string, runtime?: ComposerAgentRuntime, resumeTaskId?: string) => {
     if (!text.trim()) return
 
     if (editingQueuedId) {
@@ -1309,6 +1533,10 @@ export default function ChatView() {
           attachmentPaths: [...attachmentPaths],
           projectId,
           resumeTaskId: resumeTaskId ?? current[index].resumeTaskId,
+          agentProvider: runtime?.agentProvider ?? current[index].agentProvider,
+          icaEndpointKind: runtime?.icaEndpointKind ?? current[index].icaEndpointKind,
+          icaModel: runtime?.icaModel ?? current[index].icaModel,
+          icaReasoningEffort: runtime?.icaReasoningEffort ?? current[index].icaReasoningEffort,
         }
         replaceQueue(current)
       }
@@ -1329,6 +1557,10 @@ export default function ChatView() {
       projectId,
       resumeTaskId,
       queuedAt: new Date().toISOString(),
+      agentProvider: runtime?.agentProvider,
+      icaEndpointKind: runtime?.icaEndpointKind,
+      icaModel: runtime?.icaModel,
+      icaReasoningEffort: runtime?.icaReasoningEffort,
     }
 
     // If completion and the next dispatch happen in the same render frame,
@@ -1374,7 +1606,7 @@ export default function ChatView() {
   }, [convId, editingQueuedId, executePrompt, id, replaceQueue])
 
   useEffect(() => {
-    if (isRunning || runningRef.current || promptQueue.length === 0) return
+    if (isRunning || runningRef.current || awaitingPermissionRef.current || promptQueue.length === 0) return
     const [next, ...remaining] = queueRef.current
     if (!next) return
     if (editingQueuedIdRef.current === next.id) {
@@ -1399,6 +1631,18 @@ export default function ChatView() {
     const target = index + direction
     if (index < 0 || target < 0 || target >= current.length) return
     ;[current[index], current[target]] = [current[target], current[index]]
+    replaceQueue(current)
+  }, [replaceQueue])
+
+  const reorderQueuedPrompt = useCallback((sourceId: string, targetId: string, placement: 'before' | 'after') => {
+    if (sourceId === targetId) return
+    const current = [...queueRef.current]
+    const sourceIndex = current.findIndex(item => item.id === sourceId)
+    if (sourceIndex < 0) return
+    const [moved] = current.splice(sourceIndex, 1)
+    const targetIndex = current.findIndex(item => item.id === targetId)
+    if (targetIndex < 0) return
+    current.splice(targetIndex + (placement === 'after' ? 1 : 0), 0, moved)
     replaceQueue(current)
   }, [replaceQueue])
 
@@ -1442,13 +1686,12 @@ export default function ChatView() {
     setIsRunning(false)
     setSessionId(null)
     setThinkingText('')
-    activitiesRef.current = []
-    setActivities([])
+    clearConversationActivities(convId)
     if (currentTaskId) setTaskId(null)
     setMsgs(prev =>
       prev.map(m => m.state === 'streaming' ? { ...m, state: 'done' } : m)
     )
-  }, [sessionId, taskId])
+  }, [clearConversationActivities, convId, sessionId, taskId])
 
   const handleInteractionChoice = useCallback(async (choice: ConversationChoice) => {
     if (!interaction || interactionBusy) return
@@ -1474,6 +1717,11 @@ export default function ChatView() {
         return
       }
 
+      if (interaction.id.startsWith('acp_input_') && activeSessionRef.current?.sessionId) {
+        await answerBobAcpInput(activeSessionRef.current.sessionId, interaction.id, choice.value)
+        setInteraction(null)
+        return
+      }
       const resumeTaskId = taskId ?? undefined
       if (runningRef.current) await handleStop()
       setInteraction(null)
@@ -1503,7 +1751,7 @@ export default function ChatView() {
       setMsgs(prev => [...prev, {
         id: `edit-err-${Date.now()}`,
         role: 'assistant',
-        content: 'Ce message n’est pas encore enregistré. Attendez la fin de l’envoi ou rechargez la conversation.',
+        content: t('chat.messageNotSaved'),
         ts: new Date().toISOString(),
         state: 'error',
       }])
@@ -1551,8 +1799,7 @@ export default function ChatView() {
         setConvTitle('Nouvelle conversation')
       }
       setMsgs(prev => prev.slice(0, index))
-      activitiesRef.current = []
-      setActivities([])
+      clearConversationActivities(convId)
       setThinkingText('')
 
       const attachmentPaths = (msg.attachments ?? [])
@@ -1570,12 +1817,12 @@ export default function ChatView() {
       setMsgs(prev => [...prev, {
         id: `edit-err-${Date.now()}`,
         role: 'assistant',
-        content: `Impossible de modifier le message : ${errorMessage(err)}`,
+        content: t('chat.editMessageFailed', { error: errorMessage(err) }),
         ts: new Date().toISOString(),
         state: 'error',
       }])
     }
-  }, [bobMode, convId, executePrompt, handleStop, msgs, replaceQueue, taskId])
+  }, [bobMode, clearConversationActivities, convId, executePrompt, handleStop, msgs, replaceQueue, taskId])
 
   const handleTogglePin = async () => {
     if (!convId || convId.startsWith('ephemeral-')) return
@@ -1624,29 +1871,81 @@ export default function ChatView() {
   }, [editingTitle])
 
   const displayedConversationId = id ?? convId
-  const visibleActivities = displayedConversationId
-    ? activities.filter(event => event.conversationId === displayedConversationId)
-    : []
+  const visibleActivities = useMemo(() => {
+    if (!displayedConversationId) return []
+    const live = activities.filter(event => event.conversationId === displayedConversationId)
+    if (taskDetail?.task.conversationId !== displayedConversationId) return live
+
+    // Task events are persisted before their Tauri notification is emitted.
+    // Rehydrate them when a running conversation is reopened, then append any
+    // newer live notifications without painting the same action twice.
+    const persisted: BobActivityEvent[] = taskDetail.events.map(event => ({
+      sessionId: event.runId ?? taskDetail.task.bobProcessId ?? '',
+      conversationId: displayedConversationId,
+      taskId: event.taskId,
+      eventType: event.eventType,
+      title: event.title,
+      content: event.content,
+      toolName: event.toolName,
+      payload: event.payload,
+      receivedAt: event.createdAt,
+    }))
+    const activityKey = (event: BobActivityEvent) => JSON.stringify([
+      event.eventType,
+      event.title ?? '',
+      event.content ?? '',
+      event.toolName ?? '',
+      event.payload,
+    ])
+    const persistedKeys = new Set(persisted.map(activityKey))
+    return [...persisted, ...live.filter(event => !persistedKeys.has(activityKey(event)))]
+  }, [activities, displayedConversationId, taskDetail])
   const showSubagentStatus = isRunning && !!displayedConversationId
-  const liveExecutionPlan = executionPlanFromActivities(visibleActivities)
-  const persistedConversationPlan = executionPlanFromActivities(conversationPlanActivities)
+  const liveExecutionPlan = executionPlanFromActivities(visibleActivities, bobMode)
+  const persistedConversationPlan = executionPlanFromActivities(conversationPlanActivities, bobMode)
   const persistedMessagePlan = (() => {
     for (let index = visibleMsgs.length - 1; index >= 0; index -= 1) {
       const message = visibleMsgs[index]
       if (message.role !== 'assistant') continue
-      const plan = executionPlanFromActivities(message.activities)
+      const plan = executionPlanFromActivities(message.activities, bobMode)
       if (plan) return plan
     }
     return null
   })()
   // Keep the last plan pinned while a continuation starts. It remains visibly
   // interrupted until Bob Shell publishes the first fresh plan snapshot.
-  const displayedExecutionPlan = liveExecutionPlan ?? persistedConversationPlan ?? persistedMessagePlan
-  const executionPlanIsLive = isRunning && liveExecutionPlan !== null
+  const resolvedExecutionPlan = resolveDisplayedExecutionPlan(
+    isRunning,
+    liveExecutionPlan,
+    persistedConversationPlan,
+    persistedMessagePlan,
+  )
+  const displayedExecutionPlan = resolvedExecutionPlan.plan
+  const executionPlanIsLive = resolvedExecutionPlan.live
 
   // ── Render ───────────────────────────────────────────────────
+  const panelResources = useMemo<PanelResource[]>(() => msgs.flatMap(message => [
+    ...(message.attachments ?? []).map(item => ({ id: item.id, name: item.name, pathOrUrl: item.path || item.url, ioType: 'input' })),
+    ...(message.sources ?? []).map(item => ({ id: item.id, name: item.title, pathOrUrl: item.path || item.url, ioType: 'source' })),
+    ...(message.fileChanges ?? []).map(item => ({ id: item.path, name: fileNameFromPath(item.path), pathOrUrl: item.path, ioType: 'output' })),
+  ]), [msgs])
+  const historicalActivities = useMemo(() => msgs.flatMap(message => message.activities ?? []) as PanelActivity[], [msgs])
+  const lastUserMessage = [...msgs].reverse().find(message => message.role === 'user' && message.persisted)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
+    <div className={`chat-workspace${panelOpen ? ' has-panel' : ''}`}>
+
+      {reviewOpen && convId && <CodeReviewDialog conversationId={convId} onClose={() => setReviewOpen(false)} />}
+      {restoreMessageId && convId && <RestoreConversationDialog conversationId={convId} messageId={restoreMessageId} onClose={() => setRestoreMessageId(null)} onRestored={result => {
+        const index = msgs.findIndex(message => message.id === restoreMessageId)
+        if (index >= 0) setMsgs(current => current.slice(0, index))
+        setOptimisticUserTurns([]); setRestoreMessageId(null); setRestoreTargets([])
+        activeSessionRef.current = null; completedSessionsRef.current.clear(); setSessionId(null); setTaskId(null); setTaskDetail(null)
+        replaceQueue([]); setEditingQueuedId(null); setInteraction(null); clearConversationActivities(convId); setConversationPlanActivities([]); setThinkingText('')
+        setPanelOpen(false); setPreviewRequest(null); setAcpCommands(undefined)
+        setComposerDraftRequest({ key: `restore-${Date.now()}`, text: result.draft, mode: result.mode ?? bobMode, attachmentPaths: result.attachmentPaths })
+        setRestoreNotice(result.recoveryDirectory)
+        void getConversation(convId).then(conversation => { if (conversation) { setBobMode(conversation.bobMode ?? 'agent'); setConversationPlanActivities(Array.isArray(conversation.planActivities) ? conversation.planActivities as unknown as BobActivityEvent[] : []) } }).catch(() => {})
+      }} />}
 
       {/* Topbar */}
       <div className="topbar titlebar-drag" data-tauri-drag-region>
@@ -1680,12 +1979,16 @@ export default function ChatView() {
           </button>
         )}
         <div className="titlebar-no-drag" style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
+          {convId && !convId.startsWith('ephemeral-') && <>
+            <button type="button" className="icon-btn" aria-label={t('codeWorkbench.review')} title={t('codeWorkbench.review')} disabled={isRunning} onClick={() => setReviewOpen(true)}><FileSearch size={16} /></button>
+            <button type="button" className="icon-btn" aria-label={t('codeWorkbench.undoLast')} title={lastUserMessage && restoreTargets.includes(lastUserMessage.id) ? t('codeWorkbench.undoLast') : t('codeWorkbench.noCheckpoint')} disabled={isRunning || !lastUserMessage || !restoreTargets.includes(lastUserMessage.id)} onClick={() => lastUserMessage && setRestoreMessageId(lastUserMessage.id)}><RotateCcw size={16} /></button>
+          </>}
           {convId && !convId.startsWith('ephemeral-') && (
             <button
               className={`icon-btn ${conversationPinned ? 'active' : ''}`}
               onClick={handleTogglePin}
-              title={conversationPinned ? 'Désépingler la conversation' : 'Épingler la conversation'}
-              aria-label={conversationPinned ? 'Désépingler la conversation' : 'Épingler la conversation'}
+              title={conversationPinned ? t('nav.unpinConversation') : t('nav.pinConversation')}
+              aria-label={conversationPinned ? t('nav.unpinConversation') : t('nav.pinConversation')}
             >
               <PinIcon filled={conversationPinned} />
             </button>
@@ -1693,24 +1996,21 @@ export default function ChatView() {
           <button className="icon-btn" title={t('chat.embeddedBrowser')} onClick={() => openPreview('about:blank', t('chat.newTab'), 'web')}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
           </button>
-          <button className={`icon-btn ${panelOpen ? 'active' : ''}`} title={t('chat.activitySourcesFiles')} onClick={() => setPanelOpen(value => !value)}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
-            </svg>
-          </button>
+
         </div>
       </div>
 
-      {panelOpen && (
-        <WorkspacePanel
-          detail={taskDetail}
-          live={visibleActivities as PanelActivity[]}
-          running={isRunning}
-          request={previewRequest}
-          onClose={() => setPanelOpen(false)}
-        />
-      )}
+      <nav className="chat-workspace-nav" aria-label={t('workspace.navigation')}>
+        <button type="button" aria-pressed={!panelOpen} onClick={() => setPanelOpen(false)}>{t('workspace.conversation')}</button>
+        <button type="button" aria-pressed={panelOpen && panelSection === 'files'} onClick={() => showPanelSection('files')}>{t('workspace.files')}{panelResources.length ? ` · ${new Set(panelResources.map(item => item.pathOrUrl).filter(Boolean)).size}` : ''}</button>
+        <button type="button" aria-pressed={panelOpen && panelSection === 'activity'} onClick={() => showPanelSection('activity')}>{t('workspace.activity')}{isRunning ? ' ●' : ''}</button>
+      </nav>
+      <div className="chat-workspace-content">
+      {(panelUsed || panelOpen) && <div className="chat-panel-slot" hidden={!panelOpen}>
+        <WorkspacePanel key={convId ?? 'new'} detail={taskDetail} live={visibleActivities as PanelActivity[]} running={isRunning}
+          resources={panelResources} historyActivities={historicalActivities} request={previewRequest} sectionRequest={sectionRequest} onSectionChange={setPanelSection} onClose={() => setPanelOpen(false)} />
+      </div>}
+      <div className="chat-reading-surface">
 
       {builderMode && (
         <div
@@ -1730,14 +2030,14 @@ export default function ChatView() {
         >
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontWeight: 600, fontSize: 13 }}>
-              {builderMode === 'plugin_builder' ? 'Création de plugin' : 'Création de skill'}
+              {builderMode === 'plugin_builder' ? t('chat.createPlugin') : t('chat.createSkill')}
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
               {builderMode === 'plugin_builder'
                 ? (builderSession?.guided
-                  ? 'Cahier des charges validé — Bob génère le bundle, puis l’ouvre dans Plugins'
-                  : 'Décrivez l’idée ici. Collez une URL de base si besoin — Bob Work crée la connexion et la lie au plugin.')
-                : 'Décrivez le skill. Bob pose quelques questions, puis écrit le fichier d’instructions.'}
+                  ? t('chat.pluginBuilderReady')
+                  : t('chat.pluginBuilderDescribe'))
+                : t('chat.skillBuilderDescribe')}
             </div>
           </div>
           <button
@@ -1814,8 +2114,8 @@ export default function ChatView() {
         {loadingHistory && visibleMsgs.length === 0 ? (
           <LoadingMessages />
         ) : (
-          <div style={{ maxWidth: 720, margin: '0 auto', padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 20 }}>
-            {visibleMsgs.map(msg => (
+          <div className="chat-message-column">
+            {renderedMsgs.map(msg => (
               <div key={msg.id}>
                 {isRunning && msg.state === 'streaming' && thinkingText && (
                   <WorkingIndicator
@@ -1828,6 +2128,7 @@ export default function ChatView() {
                 )}
                 <MessageBubble
                   msg={msg}
+                  capabilities={messageCapabilities}
                   homeDir={homeDir}
                   onOpenResource={openPreview}
                   canEdit={
@@ -1841,10 +2142,12 @@ export default function ChatView() {
                   onStartEdit={() => setEditingMessageId(msg.id)}
                   onCancelEdit={() => setEditingMessageId(null)}
                   onSubmitEdit={content => handleEditMessage(msg, content)}
+                  canRestore={msg.role === 'user' && !isRunning && restoreTargets.includes(msg.id)}
+                  onRestore={() => setRestoreMessageId(msg.id)}
                 />
               </div>
             ))}
-            {isRunning && !visibleMsgs.some(message => message.state === 'streaming') && (
+            {isRunning && !renderedMsgs.some(message => message.state === 'streaming') && (
               <WorkingIndicator
                 thinking={thinkingText}
                 loading
@@ -1871,7 +2174,7 @@ export default function ChatView() {
 
       {/* Composer */}
       <div className="composer-wrap" style={{ 
-        maxWidth: 720, margin: '0 auto', width: '100%', 
+        maxWidth: 800, margin: '0 auto', width: '100%',
         ...(visibleMsgs.length === 0 && !loadingHistory && !loadError ? { flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' } : {})
       }}>
         {visibleMsgs.length === 0 && !loadingHistory && !loadError && <EmptyState builderMode={builderMode} />}
@@ -1882,6 +2185,7 @@ export default function ChatView() {
             onEdit={beginEditQueuedPrompt}
             onRemove={removeQueuedPrompt}
             onMove={moveQueuedPrompt}
+            onReorder={reorderQueuedPrompt}
             onClear={clearPromptQueue}
           />
         )}
@@ -1889,18 +2193,20 @@ export default function ChatView() {
         {conversationApproval && (
           <ApprovalOverlay approval={conversationApproval} />
         )}
+        {restoreNotice && <p role="status" className="code-workbench-note">{t('codeWorkbench.restoreDone')} <button type="button" className="secondary-btn compact" onClick={() => openPreview(restoreNotice, t('codeWorkbench.viewBackup'), 'file')}>{t('codeWorkbench.viewBackup')}</button></p>}
         <Composer
           placeholder={
             builderMode === 'plugin_builder'
-              ? 'Décrivez le plugin à créer…'
+              ? t('chat.pluginBuilderPlaceholder')
               : builderMode === 'skill_builder'
-                ? 'Décrivez le skill à créer…'
-                : t('chat.placeholder')
+                ? t('chat.skillBuilderPlaceholder')
+                : moves ? t('moves.chatPlaceholder') : t('chat.placeholder')
           }
-          showModePill
+          showModePill={!moves}
           showProjectPill
           initialProjectId={id ? (conversationProjectId ?? routeState?.projectId) : routeState?.projectId}
           initialMode={id ? bobMode : (routeState?.mode ?? bobMode)}
+          interactiveCommands={acpCommands}
           onProjectChange={(projectId) => {
             setConversationProjectId(projectId)
             if (convId && !convId.startsWith('ephemeral-')) {
@@ -1908,6 +2214,14 @@ export default function ChatView() {
             }
           }}
           onModeChange={(mode) => {
+            if (isRunning && acpActive && sessionId) {
+              setBobMode(mode)
+              void setBobSessionMode(sessionId, mode).catch(error => {
+                setBobMode(bobMode)
+                setLoadError(error)
+              })
+              return
+            }
             setBobMode(mode)
             if (convId && !convId.startsWith('ephemeral-')) {
               void updateConversation(convId, { bobMode: mode }).catch(() => {})
@@ -1935,6 +2249,8 @@ export default function ChatView() {
             </span>
           )}
         </div>
+      </div>
+      </div>
       </div>
     </div>
   )
@@ -2012,8 +2328,16 @@ function MarkdownTableFrame({ node: _node, ...props }: ComponentPropsWithoutRef<
   )
 }
 
+function isNativeRecordingAttachment(item: MessageAttachment): boolean {
+  const metadata = item as MessageAttachment & { recordingId?: string | null }
+  if (metadata.recordingId) return true
+  const name = item.name || item.path?.split('/').pop() || ''
+  return /^bob-work-recording-[^.]+\.(?:m4a|mp3|wav|aac|ogg|flac)$/i.test(name)
+}
+
 export function MessageBubble({
   msg,
+  capabilities = [],
   homeDir = '',
   onOpenResource,
   canEdit = false,
@@ -2021,8 +2345,11 @@ export function MessageBubble({
   onStartEdit,
   onCancelEdit,
   onSubmitEdit,
+  canRestore = false,
+  onRestore,
 }: {
   msg: Msg
+  capabilities?: PromptCapabilityDescriptor[]
   homeDir?: string
   onOpenResource: (target: string, title?: string, kind?: 'file' | 'web') => void
   canEdit?: boolean
@@ -2030,12 +2357,16 @@ export function MessageBubble({
   onStartEdit?: () => void
   onCancelEdit?: () => void
   onSubmitEdit?: (content: string) => void
+  canRestore?: boolean
+  onRestore?: () => void
 }) {
   const { t, locale } = useI18n()
   const timestamp = formatMessageTimestamp(msg.ts, localeToBcp47(locale))
   const [copied, setCopied] = useState(false)
   const [draft, setDraft] = useState(msg.content)
   const editRef = useRef<HTMLTextAreaElement>(null)
+  const displayContent = msg.role === 'assistant' ? sanitizeAssistantContent(msg.content) : msg.content
+  const displayError = msg.error ? sanitizeAssistantContent(msg.error) : undefined
 
   useEffect(() => {
     if (isEditing) {
@@ -2050,7 +2381,7 @@ export function MessageBubble({
   }, [isEditing, msg.content])
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(msg.content)
+    navigator.clipboard.writeText(displayContent)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
   }
@@ -2061,6 +2392,14 @@ export function MessageBubble({
     if (!trimmed) return
     onSubmitEdit(trimmed)
   }
+
+  const recordingAttachments = (msg.attachments ?? [])
+    .filter(isNativeRecordingAttachment)
+    .map(item => ({
+      id: item.name || item.path?.split('/').pop() || item.id,
+      label: item.name || t('composer.recordingAttachment'),
+      detail: t('composer.recordingAttachment'),
+    }))
 
   if (msg.role === 'user') {
     return (
@@ -2090,12 +2429,15 @@ export function MessageBubble({
               </div>
             </div>
           ) : (
-            <div className="msg-user" data-testid="chat-message-user">{msg.content}</div>
+            <div className="msg-user" data-testid="chat-message-user">
+              <PromptRichContent text={msg.content} recordings={recordingAttachments} capabilities={capabilities} />
+            </div>
           )}
           {!isEditing && timestamp && <time className="message-timestamp" dateTime={msg.ts}>{timestamp}</time>}
           {!isEditing && <MessageResources msg={msg} homeDir={homeDir} onOpen={onOpenResource} />}
           {!isEditing && (
             <div className="msg-user-actions message-actions-below">
+              {canRestore && <button type="button" className="msg-action-btn" onClick={onRestore} title={t('codeWorkbench.returnToMessage')} aria-label={t('codeWorkbench.returnToMessage')}><RotateCcw size={14} /></button>}
               {canEdit && (
                 <button
                   onClick={onStartEdit}
@@ -2118,7 +2460,7 @@ export function MessageBubble({
   }
 
   const isHardError = msg.state === 'error' && !msg.error
-  const showErrorFooter = Boolean(msg.error) || msg.state === 'error'
+  const showErrorFooter = Boolean(displayError) || msg.state === 'error'
 
   return (
     <div className="msg-assistant-row group">
@@ -2128,7 +2470,7 @@ export function MessageBubble({
           {msg.state !== 'streaming' && msg.activities?.length ? (
             <ActivityDisclosure events={msg.activities} live={false} />
           ) : null}
-          {msg.content && (
+          {displayContent && (
             <div style={isHardError ? { color: 'var(--danger)' } : undefined}>
               <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
                 pre: MarkdownCodeFrame,
@@ -2140,15 +2482,16 @@ export function MessageBubble({
                 img: ({ src, alt }) => (
                   <ResilientImage source={src || ''} alt={alt || 'Image'} className="markdown-inline-image" />
                 ),
-              }}>{normalizeAssistantMarkdown(linkifyLocalFilePaths(resolveDeliverableLinks(msg.content, msg.sources ?? [], homeDir)))}</ReactMarkdown>
+              }}>{normalizeAssistantMarkdown(linkifyLocalFilePaths(resolveDeliverableLinks(displayContent, msg.sources ?? [], homeDir)))}</ReactMarkdown>
             </div>
           )}
-          {mapSpecsFromActivities(msg.activities).map((spec, index) => (
+          {mapSpecsFromActivities(msg.activities?.filter(activity => mcpAppsFromActivities([activity]).length === 0)).map((spec, index) => (
             <ConversationMapCard key={`${spec.title}-${index}`} spec={spec} />
           ))}
-          {msg.error && (
-            <p style={{ color: 'var(--danger)', marginTop: msg.content ? 10 : 0, fontSize: 13, lineHeight: 1.45 }}>
-              {msg.error}
+          {mcpAppsFromActivities(msg.activities).map(app => <McpAppCard key={app.id} app={app} />)}
+          {displayError && (
+            <p style={{ color: 'var(--danger)', marginTop: displayContent ? 10 : 0, fontSize: 13, lineHeight: 1.45 }}>
+              {displayError}
             </p>
           )}
           <MessageResources msg={msg} homeDir={homeDir} onOpen={onOpenResource} />
@@ -2336,10 +2679,11 @@ function InlineVisualizationPreview({ src, label, onOpen }: { src: string; label
 
 function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: string; onOpen: (target: string, title?: string, kind?: 'file' | 'web') => void }) {
   const t = useT()
+  const resourceAttachments = (msg.attachments ?? []).filter(item => !isNativeRecordingAttachment(item))
   const merged = mergeMessageSources(
     msg.sources,
     sourcesInferredFromMessage(msg.role, msg.content),
-    (msg.attachments ?? []).map(item => ({
+    resourceAttachments.map(item => ({
       id: item.id,
       title: item.name,
       path: item.path,
@@ -2377,7 +2721,7 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
           name: item.title,
           target,
           kind: isWeb ? 'web' : 'file',
-          fromAttachment: Boolean((msg.attachments ?? []).some(att => att.path === item.path || att.url === item.url)),
+          fromAttachment: Boolean(resourceAttachments.some(att => att.path === item.path || att.url === item.url)),
         })
         continue
       }
@@ -2398,7 +2742,7 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
         target: preferred,
         name,
         fromAttachment: existing.fromAttachment
-          || Boolean((msg.attachments ?? []).some(att => att.path === item.path || att.url === item.url)),
+          || Boolean(resourceAttachments.some(att => att.path === item.path || att.url === item.url)),
       })
     }
     return Array.from(byKey.values())
@@ -2497,7 +2841,7 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
   return (
     <>
       {imageResources.length > 0 && (
-        <div className="message-image-previews" aria-label="Images générées">
+        <div className="message-image-previews" aria-label={t('chat.generatedImages')}>
           {imageResources.map(item => {
             const label = item.name || fileNameFromPath(item.target || '')
             return (
@@ -2506,10 +2850,10 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
                 className="message-image-preview"
                 key={`preview-${item.kind}-${normalizeLocalFilePathKey(item.target || item.id)}`}
                 onClick={() => item.target && onOpen(item.target, item.name, item.kind)}
-                aria-label={`Ouvrir l’aperçu ${label}`}
+                aria-label={t('chat.openPreviewNamed', { label })}
                 title={item.target}
               >
-                <ResilientImage source={item.target || ''} alt={`Aperçu de ${label}`} className="message-image-preview-visual" />
+                <ResilientImage source={item.target || ''} alt={t('chat.previewOf', { label })} className="message-image-preview-visual" />
                 <span>{label}</span>
               </button>
             )
@@ -2517,7 +2861,7 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
         </div>
       )}
       {pdfResources.length > 0 && (
-        <div className="message-pdf-previews" aria-label="PDF générés">
+        <div className="message-pdf-previews" aria-label={t('chat.generatedPdfs')}>
           {pdfResources.map(item => (
             <PdfViewer key={`pdf-${normalizeLocalFilePathKey(item.target || item.id)}`} path={item.target!}
               title={item.name || fileNameFromPath(item.target!)}
@@ -2570,15 +2914,51 @@ function MessageResources({ msg, homeDir = '', onOpen }: { msg: Msg; homeDir?: s
   )
 }
 
-function PromptQueuePanel({ items, editingId, onEdit, onRemove, onMove, onClear }: {
+function PromptQueuePanel({ items, editingId, onEdit, onRemove, onMove, onReorder, onClear }: {
   items: QueuedPrompt[]
   editingId: string | null
   onEdit: (id: string) => void
   onRemove: (id: string) => void
   onMove: (id: string, direction: -1 | 1) => void
+  onReorder: (sourceId: string, targetId: string, placement: 'before' | 'after') => void
   onClear: () => void
 }) {
   const t = useT()
+  const [draggedId, setDraggedId] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<{ id: string; placement: 'before' | 'after' } | null>(null)
+
+  const clearDragState = () => {
+    setDraggedId(null)
+    setDropTarget(null)
+  }
+
+  const startDrag = (event: DragEvent<HTMLElement>, id: string) => {
+    setDraggedId(id)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', id)
+  }
+
+  const updateDropTarget = (event: DragEvent<HTMLElement>, id: string) => {
+    const sourceId = draggedId || event.dataTransfer.getData('text/plain')
+    if (!sourceId || sourceId === id) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    const rect = event.currentTarget.getBoundingClientRect()
+    const placement = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+    setDropTarget(current => current?.id === id && current.placement === placement
+      ? current
+      : { id, placement })
+  }
+
+  const dropPrompt = (event: DragEvent<HTMLElement>, targetId: string) => {
+    event.preventDefault()
+    const sourceId = draggedId || event.dataTransfer.getData('text/plain')
+    if (sourceId && dropTarget?.id === targetId) {
+      onReorder(sourceId, targetId, dropTarget.placement)
+    }
+    clearDragState()
+  }
+
   return (
     <section className="prompt-queue" aria-label={t('chat.queueLabel', { count: items.length })}>
       <header className="prompt-queue-header">
@@ -2588,9 +2968,16 @@ function PromptQueuePanel({ items, editingId, onEdit, onRemove, onMove, onClear 
       <div className="prompt-queue-list">
         {items.map((item, index) => (
           <article
-            className={`prompt-queue-item${editingId === item.id ? ' is-editing' : ''}`}
+            className={`prompt-queue-item${editingId === item.id ? ' is-editing' : ''}${draggedId === item.id ? ' is-dragging' : ''}${dropTarget?.id === item.id ? ` drop-${dropTarget.placement}` : ''}`}
             key={item.id}
+            draggable
+            title={t('chat.dragQueuedPrompt', { index: index + 1 })}
+            onDragStart={event => startDrag(event, item.id)}
+            onDragOver={event => updateDropTarget(event, item.id)}
+            onDrop={event => dropPrompt(event, item.id)}
+            onDragEnd={clearDragState}
           >
+            <span className="prompt-queue-drag-handle" aria-hidden="true"><GripVertical size={14} strokeWidth={1.8} /></span>
             <span className="prompt-queue-position">{index + 1}</span>
             <div className="prompt-queue-content">
               <strong title={item.text}>{item.text}</strong>
@@ -2863,7 +3250,10 @@ export function coalesceActivityEvents(events: BobActivityEvent[]): BobActivityE
   const pendingById = new Map<string, number>()
 
   for (const event of events) {
-    if (['analysis', 'usage', 'task_started', 'run_finished'].includes(event.eventType)) continue
+    // Reflection text and generic runtime turns have dedicated UI. Keeping Agno
+    // `step` events here produced noisy rows such as "Tour Agno" between every
+    // actual operation.
+    if (['analysis', 'step', 'usage', 'task_started', 'run_finished'].includes(event.eventType)) continue
     const toolId = activityToolId(event)
     if (event.eventType === 'tool_started') {
       const index = displayed.push(event) - 1
@@ -2907,8 +3297,11 @@ function ActivityDisclosure({ events, live }: { events: BobActivityEvent[]; live
     >
       <div className="thinking-activity__list">
         {actionEvents.map((event, index) => {
-          const payload = activityPayloadText(event.payload)
-          const hasDetail = !!event.content || !!payload
+          const measured = event.eventType === 'session_metrics'
+          const closure = event.eventType === 'session_closed'
+          const policy = event.eventType === 'compaction_policy'
+          const payload = measured || closure || policy ? '' : activityPayloadText(event.payload)
+          const hasDetail = measured || closure || policy || !!event.content || !!payload
           const title = localizeActivityTitle(t, event)
           return (
             <details
@@ -2925,6 +3318,9 @@ function ActivityDisclosure({ events, live }: { events: BobActivityEvent[]; live
               </summary>
               {hasDetail ? (
                 <div className="thinking-activity__detail">
+                  {policy ? <BobCompactionPolicy payload={event.payload ?? {}} /> : null}
+                  {measured ? <BobSessionMetrics payload={event.payload ?? {}} /> : null}
+                  {closure ? <BobSessionClosure payload={event.payload ?? {}} /> : null}
                   {event.content ? <p>{event.content}</p> : null}
                   {payload ? <pre>{payload}</pre> : null}
                 </div>
@@ -2939,11 +3335,21 @@ function ActivityDisclosure({ events, live }: { events: BobActivityEvent[]; live
 
 function EmptyState({ builderMode }: { builderMode?: 'plugin_builder' | 'skill_builder' | null }) {
   const t = useT()
+  if (!builderMode) {
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', alignItems: 'center',
+        justifyContent: 'center', gap: 12, marginBottom: 24,
+      }}>
+        <h1 style={{ fontSize: 32, fontWeight: 500, margin: 0, textAlign: 'center', color: 'var(--text-primary)' }}>
+          {t('home.title')}
+        </h1>
+      </div>
+    )
+  }
   const hint = builderMode === 'plugin_builder'
-    ? 'Décrivez le plugin. Vous pouvez coller une URL DB (postgres://, jdbc:db2://…). Bob Work créera la connexion et la liera au plugin. Pas de formulaire.'
-    : builderMode === 'skill_builder'
-      ? 'Décrivez le skill (ex. « relire un contrat et lister les clauses à risque »). Pas de formulaire.'
-      : t('chat.empty')
+    ? t('chat.emptyPluginBuilder')
+    : t('chat.emptySkillBuilder')
   return (
     <div style={{
       display: 'flex', flexDirection: 'column', alignItems: 'center',
@@ -2959,13 +3365,14 @@ function EmptyState({ builderMode }: { builderMode?: 'plugin_builder' | 'skill_b
 }
 
 function LoadingMessages() {
+  const t = useT()
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center',
       height: '100%', color: 'var(--text-muted)', gap: 8 }}>
       <div style={{ width: 16, height: 16, borderRadius: '50%',
         border: '2px solid var(--border)', borderTopColor: 'var(--accent)',
         animation: 'spin 0.8s linear infinite' }} />
-      Chargement de la conversation…
+      {t('common.loading')}
       <style>{`@keyframes spin { to { transform: rotate(360deg) } }`}</style>
     </div>
   )

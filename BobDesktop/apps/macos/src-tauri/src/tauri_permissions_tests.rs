@@ -54,7 +54,9 @@ mod tests {
             .filter_map(|entry| entry.get("path").and_then(|v| v.as_str()))
             .collect::<Vec<_>>();
         assert!(
-            paths.iter().any(|path| path.contains("com.bobwork.desktop.test")),
+            paths
+                .iter()
+                .any(|path| path.contains("com.bobwork.desktop.test")),
             "fs scope must include test app Application Support: {paths:?}"
         );
         assert!(

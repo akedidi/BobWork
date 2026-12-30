@@ -7,23 +7,67 @@ use crate::services::computer_use_mcp::ComputerUseMcpService;
 use crate::services::map_mcp::MapMcpService;
 use crate::services::remote_control::RemoteControlService;
 use crate::services::settings::SettingsService;
-use tauri::{AppHandle, State};
+use serde_json::json;
+use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
 
 #[tauri::command]
 pub async fn get_settings(db: State<'_, Database>) -> Result<AppSettings, AppError> {
-    SettingsService::new().get(&db)
+    let mut settings = SettingsService::new().get(&db)?;
+    settings.ica_profiles.insert(
+        settings.ica_endpoint_kind.clone(),
+        settings.active_inference_profile(),
+    );
+    Ok(settings)
 }
 
 #[tauri::command]
 pub async fn update_settings(
-    settings: AppSettings,
+    mut settings: AppSettings,
     db: State<'_, Database>,
     app_handle: AppHandle,
     bob: State<'_, BobService>,
     remote_control: State<'_, RemoteControlService>,
 ) -> Result<(), AppError> {
+    settings.ica_endpoint_kind =
+        crate::services::ica::normalize_endpoint_kind(&settings.ica_endpoint_kind);
+    if settings.ica_endpoint_kind == "ollama" {
+        settings.ica_api_url = "http://127.0.0.1:11434/v1".into();
+    } else if !settings.ica_api_url.trim().is_empty() {
+        // Empty URL is valid while editing Custom → Other. Do not treat
+        // normalize_base_url("") (which falls back to ICA) as a kind switch.
+        if let Ok(normalized) = crate::services::ica::validate_inference_url(&settings.ica_api_url)
+        {
+            settings.ica_api_url = normalized;
+            let inferred = crate::services::ica::infer_endpoint_kind(&settings.ica_api_url);
+            // Keep an explicit Custom selection even when the URL matches a
+            // known host later classified as custom anyway.
+            if settings.ica_endpoint_kind != "custom" || inferred == "custom" {
+                settings.ica_endpoint_kind = inferred;
+            }
+        }
+    }
     let previous = SettingsService::new().get(&db)?;
+    // Keep independently verified ICA / Ollama / Custom profiles. A partial
+    // client save must not wipe the other sources from the composer menu.
+    let mut profiles = previous.ica_profiles.clone();
+    if previous.ica_endpoint_kind != settings.ica_endpoint_kind {
+        profiles.insert(
+            previous.ica_endpoint_kind.clone(),
+            previous.active_inference_profile(),
+        );
+    }
+    for (kind, profile) in std::mem::take(&mut settings.ica_profiles) {
+        profiles.insert(kind, profile);
+    }
+    profiles.insert(
+        settings.ica_endpoint_kind.clone(),
+        settings.active_inference_profile(),
+    );
+    // Drop accidental custom:openai / custom:anthropic / custom:other keys —
+    // Custom is a single exclusive slot (OpenAI XOR Anthropic XOR Other).
+    profiles.retain(|key, _| !key.starts_with("custom:"));
+    settings.ica_profiles = profiles;
     if previous.launch_at_login != settings.launch_at_login {
         let autostart = app_handle.autolaunch();
         let result = if settings.launch_at_login {
@@ -78,6 +122,14 @@ pub async fn update_settings(
         }
         // Do not prompt Accessibility here — request only via explicit UI buttons.
     }
+    let _ = app_handle.emit(
+        "settings-updated",
+        json!({
+            "agentProvider": settings.agent_provider,
+            "icaEndpointKind": settings.ica_endpoint_kind,
+            "icaDefaultModel": settings.ica_default_model,
+            "icaReasoningEffort": settings.ica_reasoning_effort,
+        }),
+    );
     Ok(())
 }
-

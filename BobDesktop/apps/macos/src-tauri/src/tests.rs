@@ -1151,6 +1151,7 @@ mod tests {
                         name: Some("Updated".to_string()),
                         description: Some("New desc".to_string()),
                         objective: Some("New objective".to_string()),
+                        color: Some("#dc2626".to_string()),
                         language: Some("en".to_string()),
                         memory_enabled: Some(false),
                         default_mode: Some("plan".to_string()),
@@ -1165,6 +1166,7 @@ mod tests {
             assert_eq!(updated.name, "Updated");
             assert_eq!(updated.description.as_deref(), Some("New desc"));
             assert_eq!(updated.objective.as_deref(), Some("New objective"));
+            assert_eq!(updated.color.as_deref(), Some("#dc2626"));
             assert_eq!(updated.language, "en");
             assert!(!updated.memory_enabled);
             assert_eq!(updated.default_mode.as_deref(), Some("plan"));
@@ -1253,6 +1255,14 @@ mod tests {
             assert_eq!(settings.theme, "system");
             assert_eq!(settings.default_mode, "agent");
             assert_eq!(settings.permission_policy, "ask_for_important");
+            assert_eq!(settings.agent_provider, "bob");
+            assert_eq!(
+                settings.ica_api_url,
+                crate::services::ica::DEFAULT_ICA_API_URL
+            );
+            assert_eq!(settings.ica_reasoning_effort, "medium");
+            assert!(settings.ica_known_models.is_empty());
+            assert!(settings.ica_verified_url.is_empty());
             assert!(settings.retain_audio_recordings);
             assert!(settings.font_size >= 12 && settings.font_size <= 20);
         }
@@ -1277,6 +1287,56 @@ mod tests {
             assert_eq!(loaded.font_size, 16);
             assert!(loaded.reduced_motion);
             assert!(loaded.retain_audio_recordings);
+        }
+
+        #[test]
+        fn persists_ica_runtime_settings() {
+            let db = temp_db();
+            let svc = SettingsService::new();
+            let mut settings = svc.get(&db).expect("get");
+            settings.agent_provider = "ica".into();
+            settings.ica_api_url =
+                "https://api.nextgen-beta.ica.ibm.com/ica/v1/chat/completions".into();
+            settings.ica_default_model = "gpt-4o".into();
+            settings.ica_reasoning_effort = "high".into();
+            settings.ica_known_models = vec!["gpt-4o".into(), "claude-sonnet-4-5".into()];
+            settings.ica_verified_url = crate::services::ica::DEFAULT_ICA_API_URL.into();
+            svc.update_all(&db, &settings).expect("update");
+            let loaded = svc.get(&db).expect("get after update");
+            assert_eq!(loaded.agent_provider, "ica");
+            assert_eq!(
+                loaded.ica_api_url,
+                crate::services::ica::DEFAULT_ICA_API_URL
+            );
+            assert_eq!(loaded.ica_default_model, "gpt-4o");
+            assert_eq!(loaded.ica_reasoning_effort, "high");
+            assert_eq!(loaded.ica_known_models, vec!["gpt-4o", "claude-sonnet-4-5"]);
+            assert_eq!(
+                loaded.ica_verified_url,
+                crate::services::ica::DEFAULT_ICA_API_URL
+            );
+        }
+
+        #[test]
+        fn preserves_empty_custom_url_while_the_user_is_editing_it() {
+            let db = temp_db();
+            let svc = SettingsService::new();
+            let mut settings = svc.get(&db).expect("get");
+            settings.ica_endpoint_kind = "custom".into();
+            settings.ica_api_url.clear();
+            settings.ica_default_model.clear();
+            settings.ica_known_models.clear();
+            settings.ica_verified_url.clear();
+
+            svc.update_all(&db, &settings).expect("update");
+            let loaded = svc.get(&db).expect("get after update");
+
+            assert_eq!(loaded.ica_endpoint_kind, "custom");
+            assert!(loaded.ica_api_url.is_empty());
+            assert_ne!(
+                loaded.ica_api_url,
+                crate::services::ica::DEFAULT_ICA_API_URL
+            );
         }
 
         #[test]

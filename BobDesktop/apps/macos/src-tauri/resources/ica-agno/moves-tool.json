@@ -1,0 +1,267 @@
+{
+  "type": "function",
+  "function": {
+    "name": "manage_moves",
+    "description": "Manage your durable Bot responsibilities, saved memory and background work from the owner chat. A Bob Work project is optional: omit projectId for personal Dot-style goals, memory and watches. status/recall inspect real state and ids; remember saves a stable preference; set_goal assigns an ongoing responsibility; watch_file observes a home-folder file or a file inside a connected project; launch delegates work immediately and returns while it runs. pause/resume and cancellation control actual work. Do not claim a mutation succeeded until the tool confirms it. After launch returns queued, acknowledge and end the turn: results are delivered automatically. Do not use review_work to wait for results. Ask jobs must request text in chat, not writing a report file. Track pending decisions and blockers through status.attention. Relances can be snoozed or muted conversationally. Project ideas stay suggestions until the user requests work.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "status",
+            "set_goal",
+            "pause_goal",
+            "resume_goal",
+            "remove_goal",
+            "remember",
+            "recall",
+            "forget",
+            "configure",
+            "watch_file",
+            "unwatch_file",
+            "launch",
+            "start_work",
+            "cancel_work",
+            "review_work",
+            "approve",
+            "deny",
+            "pause",
+            "resume",
+            "create_agent",
+            "rename",
+            "get_work",
+            "feedback",
+            "snooze_attention",
+            "mute_attention",
+            "resume_attention",
+            "bot_context",
+            "bot_watch"
+          ],
+          "description": "Use pause/resume for the whole proactive agent; pause_goal/resume_goal for one named responsibility. resume does not revive a responsibility explicitly paused separately. Mutations must be confirmed by a successful tool result. get_work reads one job and never changes it. review_work without feedback is also read-only. feedback explicitly records relevance (feedback field required). After launch, finish your turn; do not poll work while it runs. snooze_attention postpones one reminder until an explicit timestamp; mute_attention stops reminders for that point; resume_attention restores them. These controls never approve, deny or cancel the underlying action. status returns current attention ids. A digest may mention several approvals; require an explicit decision for a named action."
+        },
+        "id": {
+          "type": "string",
+          "description": "Use a real id returned by status/recall. For remember/forget only, a named subject is also accepted when exactly one of this agent's notes matches; multiple matches require clarification. Omit id when saving a new note."
+        },
+        "agentId": {
+          "type": "string",
+          "description": "Agent to inspect or control. The primary can address a specialist using its real agentId from status. For pause/resume, omission controls the current owner; use agentId to pause another agent."
+        },
+        "name": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "instruction": {
+          "type": "string",
+          "description": "The exact note text for remember (required), or the concrete objective for set_goal/launch. For updating a note, supply both its existing id and the complete replacement instruction."
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional project scope for goals, files, jobs and remember. Prefer omitting it (Dot-style global agent). For remember: use the relevant project for project-specific rules; null/omission means global (omission preserves an existing note scope). For watch_file without projectId, path must be absolute under the home folder. Keep global style separate from project-specific facts."
+        },
+        "path": {
+          "type": "string"
+        },
+        "feedback": {
+          "type": "string",
+          "enum": [
+            "useful",
+            "not_relevant",
+            "already_done",
+            "too_often"
+          ]
+        },
+        "endAt": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "includeConversations": {
+              "type": "boolean"
+            },
+            "includeMemory": {
+              "type": "boolean"
+            },
+            "quietHoursEnabled": {
+              "type": "boolean"
+            },
+            "notifications": {
+              "type": "boolean"
+            },
+            "autonomy": {
+              "type": "string",
+              "enum": [
+                "suggest",
+                "prepare"
+              ]
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "quietStartHour": {
+              "type": "integer"
+            },
+            "quietEndHour": {
+              "type": "integer"
+            },
+            "dailyEvaluationLimit": {
+              "type": "integer"
+            },
+            "dailyMoveLimit": {
+              "type": "integer"
+            },
+            "projectIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "remindersEnabled": {
+              "type": "boolean"
+            },
+            "projectIdeasEnabled": {
+              "type": "boolean"
+            },
+            "jobWatchEnabled": {
+              "type": "boolean",
+              "description": "Standing career watch: occasional final-client job offers (architect / tech lead, Île-de-France). Hard-excludes ESN/SSII/staffing. Implies enabled=true."
+            },
+            "includeTasks": {
+              "type": "boolean"
+            },
+            "includeProjects": {
+              "type": "boolean"
+            },
+            "approvalReminderMinutes": {
+              "type": "integer"
+            },
+            "blockerReminderMinutes": {
+              "type": "integer"
+            },
+            "reminderDailyLimit": {
+              "type": "integer"
+            }
+          }
+        },
+        "goalId": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "ask",
+            "agent"
+          ],
+          "description": "For launch only: defaults to ask (read-only research and status). Use agent only for an explicit user request to create, edit, implement or act, under normal permissions."
+        },
+        "until": {
+          "type": "string",
+          "description": "For snooze_attention: explicit future RFC3339 time with timezone, no more than 30 days ahead."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "For set_goal: false creates the responsibility already paused, without activating the agent. When editing a goal, omission preserves its current enabled state."
+        },
+        "content": {
+          "type": "string",
+          "description": "Alias for instruction when remembering a note. Prefer instruction."
+        },
+        "scopeLabel": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional named dossier/subject for a note or launch, independent of a connected project. Use the subject actually named in the current request, not a name from history or tool examples. Pass the matching subject label only to work about that subject. Omission preserves an existing note scope; a new note without a scope is global. Never apply another subject’s preferences."
+        },
+        "kind": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "target_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entity_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timezone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ]
+          }
+        },
+        "sourceIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expectedRevision": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  }
+}

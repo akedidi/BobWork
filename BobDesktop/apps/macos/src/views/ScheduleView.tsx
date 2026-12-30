@@ -30,8 +30,10 @@ function fmtDate(iso: string | undefined | null) {
   })
 }
 
-const OFFLINE_LABEL: Record<string, string> = {
-  skip: 'Ignorer', run_on_wake: 'Exécuter au réveil', ask: 'Demander',
+const OFFLINE_LABEL_KEYS: Record<string, 'schedules.offlineSkip' | 'schedules.offlineRunOnWake' | 'schedules.offlineAsk'> = {
+  skip: 'schedules.offlineSkip',
+  run_on_wake: 'schedules.offlineRunOnWake',
+  ask: 'schedules.offlineAsk',
 }
 
 function FormField({ label, children }: { label: string; children: React.ReactNode }) {
@@ -48,6 +50,7 @@ function FormField({ label, children }: { label: string; children: React.ReactNo
 // ── Create modal ──────────────────────────────────────────────
 
 export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule }: { onClose: () => void; onDone: () => void; initialTemplate?: PluginTemplateState; existingSchedule?: Schedule }) {
+  const t = useT()
   const [form, setForm] = useState<CreateScheduleInput>(() => ({
     name: existingSchedule?.name ?? initialTemplate?.name ?? '',
     instructions: existingSchedule?.instructions ?? initialTemplate?.instructions ?? '',
@@ -90,7 +93,7 @@ export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule
       }
       onDone()
     } catch (e) {
-      setError(errorMessage(e, existingSchedule ? 'Impossible de modifier la planification.' : 'Impossible de créer la planification.'))
+      setError(errorMessage(e, existingSchedule ? t('schedules.updateFailed') : t('schedules.createFailed')))
     } finally {
       setLoading(false)
     }
@@ -109,30 +112,30 @@ export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule
         border: '1px solid var(--border)', padding: 28, width: 480, maxWidth: '90vw',
       }}>
         <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 20 }}>
-          {existingSchedule ? 'Modifier la planification' : 'Nouvelle planification'}
+          {existingSchedule ? t('schedules.editTitle') : t('schedules.newTitle')}
         </div>
 
-        <FormField label="Instructions pour Bob">
+        <FormField label={t('schedules.instructions')}>
           <textarea value={form.instructions} onChange={e => {
             set('instructions', e.target.value)
             set('name', e.target.value.split('\n')[0].slice(0, 50))
           }}
-            rows={4} placeholder="Génère un rapport des tickets en cours et envoie-le…"
+            rows={4} placeholder={t('schedules.instructionsPlaceholder')}
             style={{ ...inputStyle, fontFamily: 'inherit', resize: 'vertical' }} />
         </FormField>
 
-        <FormField label="Fréquence">
+        <FormField label={t('schedules.frequency')}>
           <select value={form.cronOrEvent} onChange={e => set('cronOrEvent', e.target.value)} style={inputStyle}>
-            <option value="every day">Chaque jour</option>
-            <option value="every week">Chaque semaine</option>
-            <option value="every month">Chaque mois</option>
-            <option value="every hour">Chaque heure</option>
-            <option value="in 5 minutes">Dans 5 minutes (test)</option>
+            <option value="every day">{t('schedules.everyDay')}</option>
+            <option value="every week">{t('schedules.everyWeek')}</option>
+            <option value="every month">{t('schedules.everyMonth')}</option>
+            <option value="every hour">{t('schedules.everyHour')}</option>
+            <option value="in 5 minutes">{t('schedules.inFiveMinutes')}</option>
           </select>
         </FormField>
 
         {showRunAtField(form.cronOrEvent) && (
-          <FormField label="Heure d'exécution">
+          <FormField label={t('schedules.runAt')}>
             <input
               type="time"
               value={form.runAt ?? ''}
@@ -140,25 +143,24 @@ export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule
               style={inputStyle}
             />
             <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6, lineHeight: 1.45 }}>
-              Fuseau : {form.timezone || 'UTC'}. S&apos;exécute même écran verrouillé si Bob Work tourne en arrière-plan
-              (icône barre de menus) et le Mac reste éveillé.
+              {t('schedules.timezoneNote', { timezone: form.timezone || 'UTC' })}
             </p>
           </FormField>
         )}
 
         <div style={{ display: 'flex', gap: 14 }}>
           <div style={{ flex: 1 }}>
-            <FormField label="Mode Bob Shell">
+            <FormField label={t('schedules.bobMode')}>
               <select value={form.pluginOrMode ?? 'agent'} onChange={e => set('pluginOrMode', e.target.value)} style={inputStyle}>
-                {initialTemplate && <option value={`plugin:${initialTemplate.pluginId}`}>Plugin · {initialTemplate.pluginName}</option>}
+                {initialTemplate && <option value={`plugin:${initialTemplate.pluginId}`}>{t('schedules.pluginOption', { name: initialTemplate.pluginName })}</option>}
                 {(modes.length ? modes : [{ slug: 'agent', name: 'Agent' } as BobMode]).map(mode => <option key={mode.slug} value={mode.slug}>{mode.name}</option>)}
               </select>
             </FormField>
           </div>
           <div style={{ flex: 1 }}>
-            <FormField label="Projet">
+            <FormField label={t('schedules.project')}>
               <select value={form.projectId ?? ''} onChange={e => set('projectId', e.target.value)} style={inputStyle}>
-                <option value="">Sans projet</option>
+                <option value="">{t('schedules.noProject')}</option>
                 {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
               </select>
             </FormField>
@@ -167,20 +169,20 @@ export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule
 
         <div style={{ display: 'flex', gap: 14 }}>
           <div style={{ flex: 1 }}>
-            <FormField label="Si hors ligne">
+            <FormField label={t('schedules.offlineBehavior')}>
               <select value={form.offlineBehavior} onChange={e => set('offlineBehavior', e.target.value as CreateScheduleInput['offlineBehavior'])} style={inputStyle}>
-                <option value="skip">Ignorer</option>
-                <option value="run_on_wake">Exécuter au réveil</option>
-                <option value="ask">Demander</option>
+                <option value="skip">{t('schedules.offlineSkip')}</option>
+                <option value="run_on_wake">{t('schedules.offlineRunOnWake')}</option>
+                <option value="ask">{t('schedules.offlineAsk')}</option>
               </select>
             </FormField>
           </div>
           <div style={{ flex: 1 }}>
-            <FormField label="Si chevauchement">
+            <FormField label={t('schedules.overlapPolicy')}>
               <select value={form.overlapPolicy} onChange={e => set('overlapPolicy', e.target.value as CreateScheduleInput['overlapPolicy'])} style={inputStyle}>
-                <option value="queue">Mettre en file</option>
-                <option value="ignore">Ignorer</option>
-                <option value="cancel_old">Annuler l'ancien</option>
+                <option value="queue">{t('schedules.overlapQueue')}</option>
+                <option value="ignore">{t('schedules.overlapIgnore')}</option>
+                <option value="cancel_old">{t('schedules.overlapCancelOld')}</option>
               </select>
             </FormField>
           </div>
@@ -193,13 +195,13 @@ export function CreateModal({ onClose, onDone, initialTemplate, existingSchedule
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
-          <button onClick={onClose} className="btn-secondary" disabled={loading}>Annuler</button>
+          <button onClick={onClose} className="btn-secondary" disabled={loading}>{t('common.cancel')}</button>
           <button
             onClick={handleCreate}
             disabled={loading || !form.name.trim() || !form.instructions.trim()}
             className="btn-primary"
           >
-            {loading ? 'Enregistrement…' : (existingSchedule ? 'Enregistrer' : 'Créer')}
+            {loading ? t('common.saving') : (existingSchedule ? t('common.save') : t('common.create'))}
           </button>
         </div>
       </ModalPanel>
@@ -240,7 +242,7 @@ function LogModal({ schedule, onClose }: { schedule: Schedule; onClose: () => vo
         display: 'flex', flexDirection: 'column', maxHeight: '85vh',
       }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <div style={{ fontWeight: 700, fontSize: 16 }}>Historique · {schedule.name}</div>
+          <div style={{ fontWeight: 700, fontSize: 16 }}>{t('schedules.history')} · {schedule.name}</div>
           <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
           </button>
@@ -249,7 +251,7 @@ function LogModal({ schedule, onClose }: { schedule: Schedule; onClose: () => vo
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {runsError ? (
             <LoadErrorBanner error={runsError} onRetry={loadRuns} fallback={t('schedules.runsLoadFailed')} />
-          ) : runs === null ? <div className="task-empty"><span className="task-spinner" />Chargement…</div> : runs.length === 0 ? <div className="task-empty">Aucune exécution.</div> : runs.map(run => (
+          ) : runs === null ? <div className="task-empty"><span className="task-spinner" />{t('common.loading')}</div> : runs.length === 0 ? <div className="task-empty">{t('schedules.noRuns')}</div> : runs.map(run => (
             <div key={run.id} className="task-card" style={{ marginBottom: 8, cursor: 'default' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 {run.state === 'running' && <span className="task-spinner" />}
@@ -258,7 +260,7 @@ function LogModal({ schedule, onClose }: { schedule: Schedule; onClose: () => vo
               </div>
               {run.summary && <p style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>{run.summary}</p>}
               {run.error && <p style={{ fontSize: 12, color: 'var(--danger)' }}>{run.error}</p>}
-              {run.taskId && <small style={{ color: 'var(--text-muted)' }}>Tâche : {run.taskId}</small>}
+              {run.taskId && <small style={{ color: 'var(--text-muted)' }}>{t('schedules.taskId', { id: run.taskId })}</small>}
             </div>
           ))}
         </div>
@@ -391,12 +393,12 @@ export default function ScheduleView() {
       {/* List */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '12px 20px 24px' }}>
         {loading && !loadError ? (
-          <EmptyMsg icon="⏳" text="Chargement…" />
+          <EmptyMsg icon="⏳" text={t('common.loading')} />
         ) : loadError ? null : schedules.length === 0 ? (
           <EmptyMsg
             icon="🕐"
-            text="Aucune planification"
-            sub='Cliquez sur "+ Nouvelle" pour automatiser une tâche récurrente.'
+            text={t('schedules.empty')}
+            sub={t('schedules.emptyHint')}
           />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 700 }}>
@@ -452,7 +454,10 @@ function ScheduleCard({
   onRunNow: () => void
   running: boolean
 }) {
+  const t = useT()
   const isActive = schedule.state === 'active'
+  const offlineKey = OFFLINE_LABEL_KEYS[schedule.offlineBehavior]
+  const offlineLabel = offlineKey ? t(offlineKey) : schedule.offlineBehavior
 
   return (
     <div style={{
@@ -465,7 +470,7 @@ function ScheduleCard({
         {/* Toggle */}
         <button
           onClick={onToggle}
-          title={isActive ? 'Mettre en pause' : 'Activer'}
+          title={isActive ? t('schedules.paused') : t('common.enable')}
           style={{
             flexShrink: 0,
             width: 36, height: 20, borderRadius: 10,
@@ -494,7 +499,7 @@ function ScheduleCard({
             <span>🔁 {formatScheduleFrequency(schedule.cronOrEvent, schedule.runAt)}</span>
             {projectName && <span>📁 {projectName}</span>}
             <span>🌍 {schedule.timezone}</span>
-            <span>📶 Si hors ligne : {OFFLINE_LABEL[schedule.offlineBehavior] ?? schedule.offlineBehavior}</span>
+            <span>📶 {t('schedules.offlineIf', { label: offlineLabel })}</span>
             <span style={{
               fontWeight: 600,
               color: isActive ? 'var(--accent)' : 'var(--text-muted)',
@@ -504,9 +509,9 @@ function ScheduleCard({
           </div>
 
           <div style={{ display: 'flex', gap: 20, marginTop: 8, fontSize: 11, color: 'var(--text-muted)', alignItems: 'center' }}>
-            <span>Prochaine exécution : <strong>{fmtDate(schedule.nextRun)}</strong></span>
+            <span>{t('schedules.nextRun')} <strong>{fmtDate(schedule.nextRun)}</strong></span>
             {schedule.lastRun && (
-              <span>Dernière : <strong>{fmtDate(schedule.lastRun)}</strong></span>
+              <span>{t('schedules.lastRun')} <strong>{fmtDate(schedule.lastRun)}</strong></span>
             )}
             <button
               onClick={onViewLogs}
@@ -515,10 +520,10 @@ function ScheduleCard({
                 padding: '2px 8px', fontSize: 10, cursor: 'pointer', color: 'var(--text-secondary)'
               }}
             >
-              Historique
+              {t('schedules.history')}
             </button>
             <button onClick={onRunNow} disabled={running} className="secondary-btn">
-              {running ? 'Démarrage…' : 'Exécuter maintenant'}
+              {running ? t('schedules.starting') : t('schedules.runNow')}
             </button>
           </div>
         </div>

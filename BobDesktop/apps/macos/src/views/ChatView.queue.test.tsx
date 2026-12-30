@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   getTasks: vi.fn(),
   getCodeGraphSuggestion: vi.fn(),
   installExternalRuntime: vi.fn(),
+  getRestoreTargets: vi.fn(),
+  previewRestore: vi.fn(),
+  applyRestore: vi.fn(),
 }))
 
 function LocationProbe() {
@@ -36,6 +39,9 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 vi.mock('../lib/ipc', () => ({
   sendMessage: mocks.sendMessage,
+  getRestoreTargets: mocks.getRestoreTargets,
+  previewConversationRestore: mocks.previewRestore,
+  applyConversationRestore: mocks.applyRestore,
   stopTask: vi.fn().mockResolvedValue(undefined),
   getConversation: mocks.getConversation,
   getMessages: mocks.getMessages,
@@ -52,11 +58,13 @@ vi.mock('../lib/ipc', () => ({
   getProjects: vi.fn().mockResolvedValue([]),
   getSkills: vi.fn().mockResolvedValue([]),
   getPlugins: vi.fn().mockResolvedValue([]),
+  getCapabilityPacks: vi.fn().mockResolvedValue([]),
   getPlugin: vi.fn().mockResolvedValue(null),
   getIntegrationStatuses: vi.fn().mockResolvedValue([]),
   getMcpServers: vi.fn().mockResolvedValue([]),
   getDbConnections: vi.fn().mockResolvedValue([]),
   listBobSlashCommands: vi.fn().mockResolvedValue([]),
+  getIcaStatus: vi.fn().mockResolvedValue({ ready: false, agentProvider: 'bob', models: [] }),
   allowComposerAttachments: vi.fn(async (paths: string[]) =>
     paths.map(path => ({ path, isDirectory: false })),
   ),
@@ -73,6 +81,9 @@ describe('Chat prompt queue', () => {
     useAppStore.setState({ builderSession: null })
     useConversationStore.setState({ messages: {}, loadingMessages: {} })
     mocks.listeners.clear()
+    mocks.getRestoreTargets.mockReset().mockResolvedValue([])
+    mocks.previewRestore.mockReset()
+    mocks.applyRestore.mockReset()
     mocks.updateConversation.mockReset().mockResolvedValue(undefined)
     mocks.getConversation.mockReset().mockResolvedValue({ id: 'conv-1', title: 'Conversation de test', pinned: false })
     mocks.getMessages.mockReset().mockResolvedValue([])
@@ -86,6 +97,34 @@ describe('Chat prompt queue', () => {
     mocks.sendMessage.mockReset()
       .mockResolvedValueOnce({ sessionId: 'session-1', taskId: 'task-1' })
       .mockResolvedValueOnce({ sessionId: 'session-2', taskId: 'task-2' })
+  })
+
+  it('restores from the preview, removes undone replies and returns the selected message to the composer', async () => {
+    mocks.getRestoreTargets.mockResolvedValue(['target'])
+    mocks.getMessages.mockResolvedValue([
+      { id: 'seed', author: 'user', content: 'Demande précédente', createdAt: '2026-12-29T10:00:00Z', attachments: [], sources: [] },
+      { id: 'answer', author: 'assistant', content: 'Réponse précédente', createdAt: '2026-12-29T10:01:00Z', attachments: [], sources: [] },
+      { id: 'target', author: 'user', content: 'Change ce fichier', createdAt: '2026-12-29T10:02:00Z', attachments: [], sources: [] },
+      { id: 'undone', author: 'assistant', content: 'Réponse à annuler', createdAt: '2026-12-29T10:03:00Z', attachments: [], sources: [] },
+    ])
+    mocks.previewRestore.mockResolvedValue({ id: 'plan', messageId: 'target', draft: 'Change ce fichier', available: true, files: [{ path: 'app.ts', changeType: 'restore', conflict: false }], messagesToRemove: 2, recoveryDirectory: '/backup' })
+    mocks.applyRestore.mockResolvedValue({ draft: 'Change ce fichier', mode: 'agent', attachmentPaths: [], restoredFiles: 1, deletedMessages: 2, recoveryDirectory: '/backup/completed' })
+    render(<MemoryRouter initialEntries={['/chat/conv-1']}><Routes><Route path="/chat/:id" element={<ChatView />} /></Routes></MemoryRouter>)
+    expect(await screen.findByText('Réponse à annuler')).toBeVisible()
+    const undo = screen.getByRole('button', { name: 'Annuler le dernier échange' })
+    await waitFor(() => expect(undo).toBeEnabled())
+    fireEvent.click(undo)
+    expect(await screen.findByText('app.ts')).toBeVisible()
+    expect(screen.getByText('Réponse à annuler')).toBeVisible()
+    expect(mocks.applyRestore).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Restaurer les fichiers et la conversation' }))
+    await waitFor(() => expect(mocks.applyRestore).toHaveBeenCalledWith('conv-1', 'plan'))
+    await waitFor(() => expect(screen.queryByText('Réponse à annuler')).not.toBeInTheDocument())
+    expect(screen.getByText('Réponse précédente')).toBeVisible()
+    expect(screen.getByPlaceholderText('Sur quoi travailler ?')).toHaveValue('Change ce fichier')
+    expect(useConversationStore.getState().messages['conv-1'].map(message => message.id)).toEqual(['seed', 'answer'])
+    expect(mocks.sendMessage).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Voir la copie de sécurité' })).toBeVisible()
   })
 
   it('loads a queued prompt into the composer and updates it in place on send', async () => {
@@ -127,6 +166,44 @@ describe('Chat prompt queue', () => {
     expect(queueItems[1]).toHaveTextContent('Troisième prompt')
   })
 
+  it('reorders queued prompts with drag and drop', async () => {
+    render(
+      <MemoryRouter initialEntries={['/chat/conv-1']}>
+        <Routes><Route path="/chat/:id" element={<ChatView />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    const input = await screen.findByPlaceholderText('Sur quoi travailler ?')
+    fireEvent.change(input, { target: { value: 'Prompt actif' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Envoyer le prompt' }))
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1))
+
+    for (const text of ['Deuxième prompt', 'Troisième prompt', 'Quatrième prompt']) {
+      fireEvent.change(input, { target: { value: text } })
+      fireEvent.click(screen.getByRole('button', { name: 'Ajouter le prompt à la file' }))
+    }
+
+    const transferred = new Map<string, string>()
+    const dataTransfer = {
+      dropEffect: 'none',
+      effectAllowed: 'all',
+      setData: (type: string, value: string) => transferred.set(type, value),
+      getData: (type: string) => transferred.get(type) ?? '',
+    }
+    let queueItems = screen.getAllByRole('article')
+    fireEvent.dragStart(queueItems[0], { dataTransfer })
+    fireEvent.dragOver(queueItems[2], { dataTransfer, clientY: 1 })
+    fireEvent.drop(queueItems[2], { dataTransfer, clientY: 1 })
+
+    queueItems = screen.getAllByRole('article')
+    expect(queueItems.map(item => item.textContent)).toEqual([
+      expect.stringContaining('Troisième prompt'),
+      expect.stringContaining('Quatrième prompt'),
+      expect.stringContaining('Deuxième prompt'),
+    ])
+    expect(queueItems.map(item => item.querySelector('.prompt-queue-position')?.textContent)).toEqual(['1', '2', '3'])
+  })
+
   it('waits for the active Shell session before dispatching the next prompt', async () => {
     render(
       <MemoryRouter initialEntries={['/chat/conv-1']}>
@@ -160,6 +237,78 @@ describe('Chat prompt queue', () => {
       conversationId: 'conv-1', message: 'Deuxième prompt', mode: 'agent',
     })
     await waitFor(() => expect(screen.queryByText('File d’attente')).not.toBeInTheDocument())
+  })
+
+  it('keeps queued prompts waiting for approval and dispatches only after the continued session finishes', async () => {
+    render(<MemoryRouter initialEntries={['/chat/conv-1']}><Routes><Route path="/chat/:id" element={<ChatView />} /></Routes></MemoryRouter>)
+    const input = await screen.findByPlaceholderText('Sur quoi travailler ?')
+    fireEvent.change(input, { target: { value: 'Travail avec autorisation' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Envoyer le prompt' }))
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1))
+    fireEvent.change(input, { target: { value: 'Travail suivant' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ajouter le prompt à la file' }))
+    await act(async () => {
+      await mocks.listeners.get('bob-session-done')?.({ payload: {
+        sessionId: 'session-1', conversationId: 'conv-1', success: false,
+        awaitingPermission: true, fullOutput: 'Autorisation nécessaire', taskId: 'task-1',
+      } })
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Travail suivant')).toBeVisible()
+    await act(async () => {
+      await mocks.listeners.get('bob-token')?.({ payload: {
+        sessionId: 'session-approved', conversationId: 'conv-1', eventType: 'text',
+        chunk: 'Travail autorisé', isFinal: false,
+      } })
+    })
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await mocks.listeners.get('bob-session-done')?.({ payload: {
+        sessionId: 'session-approved', conversationId: 'conv-1', success: true,
+        fullOutput: 'Travail terminé après autorisation', taskId: 'task-1',
+      } })
+    })
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2))
+    expect(mocks.sendMessage.mock.calls[1][0]).toMatchObject({ message: 'Travail suivant' })
+  })
+
+  it('ignores late events from the completed run while the next queued run is active', async () => {
+    render(
+      <MemoryRouter initialEntries={['/chat/conv-1']}>
+        <Routes><Route path="/chat/:id" element={<ChatView />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    const input = await screen.findByPlaceholderText('Sur quoi travailler ?')
+    fireEvent.change(input, { target: { value: 'Premier prompt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Envoyer le prompt' }))
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1))
+
+    fireEvent.change(input, { target: { value: 'Deuxième prompt' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ajouter le prompt à la file' }))
+
+    await act(async () => {
+      await mocks.listeners.get('bob-session-done')?.({ payload: {
+        sessionId: 'session-1', conversationId: 'conv-1', success: true,
+        fullOutput: 'Première réponse', taskId: 'task-1',
+      } })
+    })
+    await waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(2))
+
+    await act(async () => {
+      await mocks.listeners.get('bob-token')?.({ payload: {
+        sessionId: 'session-1', conversationId: 'conv-1',
+        eventType: 'text', chunk: 'événement tardif', isFinal: false,
+      } })
+      await mocks.listeners.get('bob-session-done')?.({ payload: {
+        sessionId: 'session-2', conversationId: 'conv-1', success: true,
+        fullOutput: 'Deuxième réponse', taskId: 'task-2',
+      } })
+    })
+
+    expect(screen.queryByText('événement tardif')).not.toBeInTheDocument()
+    expect(await screen.findByText('Deuxième réponse')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Arrêter l’exécution active' })).not.toBeInTheDocument()
   })
 
   it('proposes CodeGraph with native buttons and installs it before dispatching', async () => {
@@ -281,7 +430,7 @@ describe('Chat prompt queue', () => {
       </MemoryRouter>,
     )
 
-    const modeButton = await screen.findByRole('button', { name: 'Mode Bob : IBM PPT' })
+    const modeButton = await screen.findByRole('button', { name: 'Modes IBM Bob : IBM PPT' })
     fireEvent.click(modeButton)
     const agentLabel = await screen.findByText('Agent', { selector: 'strong' })
     fireEvent.click(agentLabel.closest('button')!)
@@ -290,7 +439,7 @@ describe('Chat prompt queue', () => {
       'conv-1',
       { bobMode: 'agent' },
     ))
-    expect(screen.getByRole('button', { name: 'Mode Bob : Agent' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Modes IBM Bob : Agent' })).toBeVisible()
   })
 
   it('persists the skill builder title on the first prompt', async () => {
@@ -445,7 +594,9 @@ describe('Chat prompt queue', () => {
       }),
     ))
 
-    expect(screen.getByLabelText('Route active')).toHaveTextContent('/chat/conv-focused')
+    await waitFor(() => {
+      expect(screen.getByLabelText('Route active')).toHaveTextContent('/chat/conv-focused')
+    })
     expect(screen.getByText('Construis une architecture Azure')).toBeVisible()
 
     const onToken = mocks.listeners.get('bob-token')

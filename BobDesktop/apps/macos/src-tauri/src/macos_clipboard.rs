@@ -2,7 +2,6 @@
 
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -70,7 +69,9 @@ fn extension_for_mime(mime: &str) -> &'static str {
 /// Persist clipboard image bytes under app data so they can be attached like a drop.
 pub fn write_clipboard_image(app: &AppHandle, input: ClipboardImageInput) -> AppResult<String> {
     if input.bytes.is_empty() {
-        return Err(AppError::ValidationFailed("Image presse-papiers vide".into()));
+        return Err(AppError::ValidationFailed(
+            "Image presse-papiers vide".into(),
+        ));
     }
     if input.bytes.len() > 80 * 1024 * 1024 {
         return Err(AppError::ValidationFailed(

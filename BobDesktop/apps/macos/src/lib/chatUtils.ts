@@ -6,6 +6,8 @@ import type { ChromeSnapshot } from './chromeSnapshot';
 import { AUTO_PREVIEW_EXT, INLINE_IMAGE_EXT } from "../constants/fileTypes"
 import { extractLocalFilePaths, fileNameFromPath, normalizeLocalFilePathKey, preferAbsoluteLocalPath } from './localFilePaths';
 import { isActiveTaskState, latestActiveTaskForConversation } from './activeTasks';
+import { getActiveLocale } from '../i18n';
+import { translate } from '../i18n/translate';
 
 
 export function sourcesFromLocalPaths(content: string): MessageSource[] {
@@ -132,6 +134,80 @@ export function mergeVisibleMessages(messages: Msg[], optimisticUserTurns: Msg[]
   return visible.sort((left, right) => Date.parse(left.ts) - Date.parse(right.ts))
 }
 
+export function messagesAfterSendFailure(
+  messages: Msg[],
+  userTurn: Msg,
+  errorContent: string,
+  errorId: string,
+  errorTimestamp: string,
+): Msg[] {
+  let userTurnUpdated = false
+  const withoutDuplicateErrors = messages
+    .filter(message => !(message.role === 'assistant' && message.state === 'error' && message.content === errorContent))
+    .map(message => {
+      if (message.id !== userTurn.id) return message
+      userTurnUpdated = true
+      return { ...message, persisted: true }
+    })
+  return [
+    ...withoutDuplicateErrors,
+    ...(userTurnUpdated ? [] : [{ ...userTurn, persisted: true }]),
+    { id: errorId, role: 'assistant', content: errorContent, ts: errorTimestamp, state: 'error' },
+  ]
+}
+
+export function retainTransientSendErrors(loaded: Msg[], current: Msg[]): Msg[] {
+  const transientErrors = current.filter(message =>
+    message.role === 'assistant'
+    && message.state === 'error'
+    && !loaded.some(persisted => persisted.id === message.id || persisted.content === message.content))
+  return [...loaded, ...transientErrors]
+    .sort((left, right) => Date.parse(left.ts) - Date.parse(right.ts))
+}
+
+/** Keep internal supervisor names and verdicts out of user-facing chat history. */
+export function sanitizeAssistantContent(content: string): string {
+  const value = content.trim()
+  if (!value) return value
+
+  // Providers can occasionally shorten the protocol tag to `<b-result>`.
+  // Both forms are internal machine envelopes and must stay out of the UI.
+  const withoutMachinePayload = value.replace(/\\?<(?:bob|b)-result>[\s\S]*$/i, '').trim()
+  const withoutRuntimeWrapper = withoutMachinePayload.replace(/^Bob execution failed:\s*/i, '')
+  if (/^GoalEvaluator a refusé la clôture\s*\([^)]+\)\s*:/i.test(withoutRuntimeWrapper)) {
+    return 'La tâche n’a pas pu être finalisée correctement.'
+  }
+  return withoutRuntimeWrapper
+}
+
+/**
+ * A resumed task can finish one attempt and immediately start another without
+ * creating a second user turn. Render that lifecycle as one assistant answer:
+ * the latest attempt replaces the preceding assistant bubble. While the retry
+ * has not streamed text yet, hide the stale terminal bubble so the single live
+ * working indicator occupies its place.
+ */
+export function collapseAssistantRetries(messages: Msg[], running: boolean, preserveIndependentReplies = false): Msg[] {
+  // Proactive owner chats receive independent delegated results without an
+  // intervening user turn. Neither adjacency nor a running foreground turn
+  // makes those durable replies superseded retries.
+  if (preserveIndependentReplies) return messages
+  const collapsed: Msg[] = []
+  for (const message of messages) {
+    const previous = collapsed[collapsed.length - 1]
+    if (message.role === 'assistant' && previous?.role === 'assistant') {
+      collapsed[collapsed.length - 1] = message
+    } else {
+      collapsed.push(message)
+    }
+  }
+  const latest = collapsed[collapsed.length - 1]
+  if (running && latest?.role === 'assistant' && latest.state !== 'streaming') {
+    collapsed.pop()
+  }
+  return collapsed
+}
+
 export interface BobTokenEvent {
   sessionId: string
   conversationId: string
@@ -154,6 +230,7 @@ export interface BobSessionDoneEvent {
   fileChanges?: FileChange[]
   workspacePath?: string
   cancelled?: boolean
+  agentProvider?: 'bob' | 'ica' | string
 }
 
 export interface BobActivityEvent {
@@ -176,16 +253,26 @@ export interface QueuedPrompt {
   projectId?: string
   resumeTaskId?: string
   queuedAt: string
+  agentProvider?: 'bob' | 'ica'
+  icaEndpointKind?: 'ica' | 'ollama' | 'custom'
+  icaModel?: string
+  icaReasoningEffort?: string
 }
 
 export function conversationTitleForMode(mode: string): string {
-  if (mode === 'skill_builder') return 'Création de skill'
-  if (mode === 'plugin_builder') return 'Création de plugin'
+  if (mode === 'skill_builder') return translate(getActiveLocale(), 'chat.createSkill')
+  if (mode === 'plugin_builder') return translate(getActiveLocale(), 'chat.createPlugin')
   return ''
 }
 
 export function isPlaceholderConversationTitle(title: string): boolean {
-  return ['', 'Nouvelle conversation', 'Nouveau chat'].includes(title.trim())
+  return [
+    '',
+    'Nouvelle conversation',
+    'Nouveau chat',
+    'New conversation',
+    'Nueva conversación',
+  ].includes(title.trim())
 }
 
 export { normalizeAssistantMarkdown } from '@bob-work/chat-display'

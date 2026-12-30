@@ -1,3 +1,4 @@
+import { sessionExecutionStatus } from '@bob-work/chat-display'
 import * as SecureStore from 'expo-secure-store'
 import * as Notifications from 'expo-notifications'
 import Constants from 'expo-constants'
@@ -7,13 +8,14 @@ import { AppState } from 'react-native'
 import EventSource, { type EventSourceListener } from 'react-native-sse'
 import { ApiError, BobApi, CONNECTION_TIMEOUT_MS, isConnectionFailure, mergeConnectionFromRemote, parseConnectionLink, refreshConnectionFromServer } from '../api'
 import { deviceLanguage, Language, translate, TranslationKey } from '../i18n'
+import { desktopStore } from '../remote/device'
+import type { DesktopLibrary, DesktopProfile } from '../remote/desktops'
 import type { Approval, Bootstrap, Connection, LiveEnvelope, SyncSnapshot, UsageStatus } from '../types'
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldPlaySound: true, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true }),
 })
 
-const CONNECTION_KEY = 'bob_mobile_connection_v1'
 const LANGUAGE_KEY = 'bob_mobile_language_v1'
 const UNREAD_KEY = 'bob_mobile_unread_conversations_v1'
 const DEV_CONNECTION_LINK = __DEV__ ? process.env.EXPO_PUBLIC_BOB_MOBILE_DEV_LINK : undefined
@@ -21,6 +23,7 @@ const DEV_FORCE_CONNECTION = __DEV__ && process.env.EXPO_PUBLIC_BOB_MOBILE_DEV_F
 export const USAGE_REFRESH_INTERVAL_MS = 60_000
 
 interface AppContextValue {
+  openRemoteResult: (desktopId: string, conversationId: string) => Promise<void>
   ready: boolean
   connection: Connection | null
   api: BobApi | null
@@ -37,7 +40,15 @@ interface AppContextValue {
   unreadConversationIds: string[]
   language: Language
   t: (key: TranslationKey, params?: Record<string, string | number>) => string
-  connect: (link: string) => Promise<void>
+  desktops: DesktopProfile[]
+  activeDesktopId: string | null
+  switchingDesktop: boolean
+  desktopLibraryError: boolean
+  retryDesktops: () => void
+  selectDesktop: (id: string) => Promise<void>
+  renameDesktop: (id: string, name: string) => Promise<void>
+  removeDesktop: (id: string) => Promise<void>
+  connect: (link: string, name?: string) => Promise<void>
   disconnect: () => Promise<void>
   setLanguage: (language: Language) => Promise<void>
   refreshBootstrap: () => Promise<void>
@@ -64,7 +75,7 @@ async function verifyConnection(api: BobApi) {
   return { bootstrap, history, usage }
 }
 
-export function AppProvider({ children }: { children: React.ReactNode }) {
+export function AppProvider({ children, active = true }: { children: React.ReactNode; active?: boolean }) {
   const [ready, setReady] = useState(false)
   const [connection, setConnection] = useState<Connection | null>(null)
   const [bootstrap, setBootstrap] = useState<Bootstrap | null>(null)
@@ -79,99 +90,89 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [notificationConversationId, setNotificationConversationId] = useState<string | null>(null)
   const [unreadConversationIds, setUnreadConversationIds] = useState<string[]>([])
   const [language, setLanguageState] = useState<Language>(deviceLanguage())
-  const syncing = useRef(false)
+  const [desktopLibraryError, setDesktopLibraryError] = useState(false)
+  const [restoreAttempt, setRestoreAttempt] = useState(0)
+  const retryDesktops = useCallback(() => { setReady(false); setDesktopLibraryError(false); setRestoreAttempt(n => n + 1) }, [])
+  const [desktops, setDesktops] = useState<DesktopProfile[]>([])
+  const [activeDesktopId, setActiveDesktopId] = useState<string | null>(null)
+  const [switchingDesktop, setSwitchingDesktop] = useState(false)
+  const activeDesktopRef = useRef<string | null>(null)
+  const desktopOperation = useRef(false)
+  const syncing = useRef<Connection | null>(null)
   const pushToken = useRef<string | null>(null)
+  const pushQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const desktopProfilesRef = useRef(desktops)
+  desktopProfilesRef.current = desktops
   const activeConversationId = useRef<string | null>(null)
   const connectionRef = useRef<Connection | null>(null)
   const refreshInFlight = useRef(false)
   connectionRef.current = connection
 
-  useEffect(() => {
-    void Promise.all([SecureStore.getItemAsync(CONNECTION_KEY), SecureStore.getItemAsync(LANGUAGE_KEY), SecureStore.getItemAsync(UNREAD_KEY)]).then(async ([storedConnection, storedLanguage, storedUnread]) => {
-      if (storedUnread) {
-        try { setUnreadConversationIds(JSON.parse(storedUnread) as string[]) } catch { /* ignore stale local state */ }
+  const applyLibrary = useCallback((library: DesktopLibrary) => {
+    setDesktops(library.profiles); activeDesktopRef.current = library.activeId; setActiveDesktopId(library.activeId)
+  }, [])
+  const resetRemote = useCallback((next: Connection | null) => {
+    connectionRef.current = next; setConnection(next)
+    setBootstrap(null); setUsage(null); setHistory(null); setHistoryError(false); setApiConnected(false)
+    setLiveConnected(false); setLiveEvents([]); setApprovals([]); setNotificationConversationId(null); setUnreadConversationIds([])
+    activeConversationId.current = null; syncing.current = null
+  }, [])
+  const loadSelected = useCallback(async (initial: Connection, id: string) => {
+    const isCurrent = () => connectionRef.current === initial && activeDesktopRef.current === id
+    setHistoryLoading(true)
+    try {
+      let next = initial, snapshot
+      try { snapshot = await verifyConnection(new BobApi(next)) }
+      catch {
+        next = await refreshConnectionFromServer(initial, CONNECTION_TIMEOUT_MS)
+        snapshot = await verifyConnection(new BobApi(next))
       }
-      if (storedConnection && !DEV_FORCE_CONNECTION) {
-        let restored: Connection | null = null
-        try {
-          restored = JSON.parse(storedConnection) as Connection
-          setConnection(restored)
-          const restoredApi = new BobApi(restored)
-          const { bootstrap: remote, history: snapshot, usage: remoteUsage } = await verifyConnection(restoredApi)
-          setBootstrap(remote)
-          setUsage(remoteUsage)
-          setHistory(snapshot)
-          setApiConnected(true)
-          setHistoryError(false)
-          if (!storedLanguage && (remote.settings.language === 'fr' || remote.settings.language === 'en' || remote.settings.language === 'es')) {
-            setLanguageState(remote.settings.language)
-          }
-        } catch {
-          const refreshed = restored
-            ? await refreshConnectionFromServer(restored, CONNECTION_TIMEOUT_MS).catch(() => null)
-            : null
-          if (refreshed) {
-            const refreshedApi = new BobApi(refreshed)
-            try {
-              const { bootstrap: remote, history: snapshot, usage: remoteUsage } = await verifyConnection(refreshedApi)
-              await SecureStore.setItemAsync(CONNECTION_KEY, JSON.stringify(refreshed))
-              setConnection(refreshed)
-              setBootstrap(remote)
-              setUsage(remoteUsage)
-              setHistory(snapshot)
-              setApiConnected(true)
-              setHistoryError(false)
-              if (!storedLanguage && (remote.settings.language === 'fr' || remote.settings.language === 'en' || remote.settings.language === 'es')) {
-                setLanguageState(remote.settings.language)
-              }
-              return
-            } catch { /* fall through to disconnected state */ }
-          }
-          setHistory(null)
-          setApiConnected(false)
-          setHistoryError(true)
-        }
-      } else if (DEV_CONNECTION_LINK) {
-        // A development link is only a first-launch convenience. It must never
-        // replace a connection explicitly saved by the user, otherwise the
-        // simulator can silently display another Bob Work instance.
-        const previewConnection = parseConnectionLink(DEV_CONNECTION_LINK)
-        setConnection(previewConnection)
-        const previewApi = new BobApi(previewConnection)
-        const { bootstrap: remote, history: snapshot, usage: remoteUsage } = await verifyConnection(previewApi)
-        setBootstrap(remote)
-        setUsage(remoteUsage)
-        setHistory(snapshot)
-        setApiConnected(true)
-        setHistoryError(false)
-        if (!storedLanguage && (remote.settings.language === 'fr' || remote.settings.language === 'en' || remote.settings.language === 'es')) {
-          setLanguageState(remote.settings.language)
-        }
+      if (!isCurrent()) return
+      if (next.serverUrl !== initial.serverUrl) {
+        const library = await desktopStore.update(id, next)
+        if (!isCurrent()) return
+        setDesktops(library.profiles); connectionRef.current = next; setConnection(next)
       }
-      if (storedLanguage === 'fr' || storedLanguage === 'en' || storedLanguage === 'es') {
-        setLanguageState(storedLanguage)
-      }
-    }).catch(() => {
-      // A stale development preview link must never surface as an unhandled
-      // error or prevent the user from reconnecting manually.
-      setHistory(null)
-      setApiConnected(false)
-      setHistoryError(true)
-    }).finally(() => setReady(true))
+      setBootstrap(snapshot.bootstrap); setUsage(snapshot.usage); setHistory(snapshot.history); setApiConnected(true); setHistoryError(false)
+    } catch { if (isCurrent()) { setHistory(null); setApiConnected(false); setHistoryError(true) } }
+    finally { if (activeDesktopRef.current === id) setHistoryLoading(false) }
   }, [])
 
   useEffect(() => {
-    if (ready) void SecureStore.setItemAsync(UNREAD_KEY, JSON.stringify(unreadConversationIds))
-  }, [ready, unreadConversationIds])
+    let cancelled = false
+    void (async () => {
+      const [storedLanguage, library] = await Promise.all([SecureStore.getItemAsync(LANGUAGE_KEY), desktopStore.load()])
+      if (cancelled) return
+      applyLibrary(library)
+      if (storedLanguage === 'fr' || storedLanguage === 'en' || storedLanguage === 'es') setLanguageState(storedLanguage)
+      if (DEV_CONNECTION_LINK && (DEV_FORCE_CONNECTION || !library.activeId)) {
+        const next = parseConnectionLink(DEV_CONNECTION_LINK)
+        const saved = await desktopStore.save(next)
+        if (cancelled) return
+        applyLibrary(saved); resetRemote(next); void loadSelected(next, saved.activeId!)
+      } else if (library.activeId) {
+        const next = await desktopStore.get(library.activeId)
+        if (cancelled) return
+        resetRemote(next); void loadSelected(next, library.activeId)
+        const unread = await SecureStore.getItemAsync(`${UNREAD_KEY}_${library.activeId}`)
+        if (cancelled || activeDesktopRef.current !== library.activeId) return
+        try { const ids = JSON.parse(unread ?? '[]'); if (Array.isArray(ids)) setUnreadConversationIds(ids.filter(v => typeof v === 'string')) } catch { /* Stale unread badges are optional. */ }
+      }
+    })().catch(() => { if (!cancelled) { setHistoryError(true); setDesktopLibraryError(true) } }).finally(() => { if (!cancelled) setReady(true) })
+    return () => { cancelled = true }
+  }, [applyLibrary, loadSelected, resetRemote, restoreAttempt])
+
+  useEffect(() => {
+    if (ready && activeDesktopId) void SecureStore.setItemAsync(`${UNREAD_KEY}_${activeDesktopId}`, JSON.stringify(unreadConversationIds)).catch(() => {})
+  }, [ready, activeDesktopId, unreadConversationIds])
 
   const applyConnectionUpdate = useCallback(async (next: Connection) => {
-    const current = connectionRef.current
-    if (!current || next.accessToken !== current.accessToken) return
-    if (next.serverUrl === current.serverUrl && next.accessToken === current.accessToken) return
-    await SecureStore.setItemAsync(CONNECTION_KEY, JSON.stringify(next))
-    setConnection(next)
-    setApiConnected(true)
-    setHistoryError(false)
+    const current = connectionRef.current, id = activeDesktopRef.current
+    if (!current || !id || next.accessToken !== current.accessToken || next.serverUrl === current.serverUrl) return
+    const library = await desktopStore.update(id, next)
+    if (connectionRef.current !== current || activeDesktopRef.current !== id) return
+    setDesktops(library.profiles); connectionRef.current = next; setConnection(next)
+    setApiConnected(true); setHistoryError(false)
   }, [])
 
   const attemptConnectionRefresh = useCallback(async (current: Connection) => {
@@ -179,6 +180,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshInFlight.current = true
     try {
       const refreshed = await refreshConnectionFromServer(current, CONNECTION_TIMEOUT_MS)
+      if (connectionRef.current !== current) return null
       if (refreshed.serverUrl !== current.serverUrl) await applyConnectionUpdate(refreshed)
       return refreshed
     } catch {
@@ -191,28 +193,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const api = useMemo(() => {
     if (!connection) return null
     return new BobApi(connection, error => {
-      if (isConnectionFailure(error) && connectionRef.current) {
-        void attemptConnectionRefresh(connectionRef.current)
+      if (isConnectionFailure(error) && connectionRef.current === connection) {
+        void attemptConnectionRefresh(connection)
       }
     })
   }, [connection, attemptConnectionRefresh])
   const t = useCallback((key: TranslationKey, params?: Record<string, string | number>) => translate(language, key, params), [language])
 
   const refreshHistory = useCallback(async () => {
-    if (!api || syncing.current) return
-    syncing.current = true
+    if (!api || connection !== connectionRef.current || syncing.current === connection) return
+    const requestedConnection = connection
+    syncing.current = requestedConnection
     setHistoryLoading(true)
     try {
       const [health, snapshot] = await Promise.all([api.health(), api.sync()])
+      if (requestedConnection !== connectionRef.current) return
       if (health.status !== 'ok') throw new ApiError('api-unavailable')
       if (health.remoteControl && connectionRef.current) {
         const merged = mergeConnectionFromRemote(connectionRef.current, health.remoteControl)
-        if (merged.serverUrl !== connectionRef.current.serverUrl) await applyConnectionUpdate(merged)
+        if (merged.serverUrl !== connectionRef.current.serverUrl) { await applyConnectionUpdate(merged); return }
       }
       setHistory(snapshot)
       setHistoryError(false)
       setApiConnected(true)
     } catch {
+      if (requestedConnection !== connectionRef.current) return
       // Bob Work/SQLite is the only source of truth. Keeping an older list on
       // screen while the Mac is unreachable made stale conversations look like
       // a second mobile history.
@@ -221,13 +226,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setApiConnected(false)
       setLiveConnected(false)
     } finally {
-      syncing.current = false
-      setHistoryLoading(false)
+      if (syncing.current === requestedConnection) { syncing.current = null; setHistoryLoading(false) }
     }
   }, [api, applyConnectionUpdate])
 
   useEffect(() => {
-    if (!connection || apiConnected) return
+    if (!active || !connection || apiConnected) return
     let cancelled = false
     let delay = 2000
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -243,10 +247,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [connection, apiConnected, attemptConnectionRefresh])
+  }, [active, connection, apiConnected, attemptConnectionRefresh])
 
   useEffect(() => {
-    if (!api) return
+    if (!api || !active) return
     void refreshHistory()
     const timer = setInterval(() => void refreshHistory(), 4000)
     const subscription = AppState.addEventListener('change', state => {
@@ -256,12 +260,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer)
       subscription.remove()
     }
-  }, [api, refreshHistory])
+  }, [active, api, refreshHistory])
 
   const refreshBootstrap = useCallback(async () => {
-    if (!api) return
-    try { setBootstrap(await api.bootstrap()) }
+    if (!api || connection !== connectionRef.current) return
+    const requestedConnection = connection
+    try { const value = await api.bootstrap(); if (requestedConnection === connectionRef.current) setBootstrap(value) }
     catch {
+      if (requestedConnection !== connectionRef.current) return
       setApiConnected(false)
       setLiveConnected(false)
       setHistory(null)
@@ -270,13 +276,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [api])
 
   const refreshUsage = useCallback(async () => {
-    if (!api) return
-    try { setUsage(await api.usage()) }
+    if (!api || connection !== connectionRef.current) return
+    const requestedConnection = connection
+    try { const value = await api.usage(); if (requestedConnection === connectionRef.current) setUsage(value) }
     catch { /* Keep the last timestamped snapshot during a transient tunnel error. */ }
   }, [api])
 
   useEffect(() => {
-    if (!api) return
+    if (!api || !active) return
+    void refreshBootstrap()
     const timer = setInterval(() => void refreshBootstrap(), 15_000)
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') void refreshBootstrap()
@@ -285,10 +293,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer)
       subscription.remove()
     }
-  }, [api, refreshBootstrap])
+  }, [active, api, refreshBootstrap])
 
   useEffect(() => {
-    if (!api) return
+    if (!api || !active) return
     void refreshUsage()
     const timer = setInterval(() => void refreshUsage(), USAGE_REFRESH_INTERVAL_MS)
     const subscription = AppState.addEventListener('change', state => {
@@ -298,30 +306,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer)
       subscription.remove()
     }
-  }, [api, refreshUsage])
+  }, [active, api, refreshUsage])
 
   const refreshApprovals = useCallback(async () => {
-    if (!api) return
-    try { setApprovals(await api.approvals()) } catch { /* the live stream will retry */ }
+    if (!api || connection !== connectionRef.current) return
+    const requestedConnection = connection
+    try { const value = await api.approvals(); if (requestedConnection === connectionRef.current) setApprovals(value) } catch { /* the live stream will retry */ }
   }, [api])
 
   useEffect(() => {
-    if (!api) {
+    if (!api || !active) {
       setLiveConnected(false)
       setLiveEvents([])
       setApprovals([])
       return
     }
+    const requestedConnection = connection
+    const desktopId = activeDesktopRef.current
+    let disposed = false
+    const isCurrent = () => !disposed && connectionRef.current === requestedConnection && activeDesktopRef.current === desktopId
     if (Device.isDevice) void Notifications.getPermissionsAsync().then(permission => {
       if (!permission.granted && permission.canAskAgain) return Notifications.requestPermissionsAsync()
       return permission
     }).then(async permission => {
-      if (!permission?.granted || !Device.isDevice) return
+      if (!permission?.granted || !Device.isDevice || !isCurrent()) return
       const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId
       if (typeof projectId !== 'string' || !projectId) return
       const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data
-      pushToken.current = token
-      await api.registerPushToken({ token, platform: Device.osName ?? undefined, deviceName: Device.modelName ?? undefined, language })
+      if (!isCurrent()) return
+      pushQueue.current = pushQueue.current.catch(() => {}).then(async () => {
+        if (!isCurrent()) return
+        pushToken.current = token
+        await api.registerPushToken({ token, platform: Device.osName ?? undefined, deviceName: Device.modelName ?? undefined, language })
+      }).catch(() => {})
+      await pushQueue.current
     }).catch(() => undefined)
     void refreshApprovals()
 
@@ -332,10 +350,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       // a dead tunnel observable while still allowing normal quiet periods.
       timeout: 25_000,
     })
-    const onOpen: EventSourceListener<never, 'open'> = () => setLiveConnected(true)
-    const onError: EventSourceListener<never, 'error'> = () => setLiveConnected(false)
+    const onOpen: EventSourceListener<never, 'open'> = () => { if (isCurrent()) setLiveConnected(true) }
+    const onError: EventSourceListener<never, 'error'> = () => { if (isCurrent()) setLiveConnected(false) }
     const onMessage: EventSourceListener<never, 'message'> = event => {
-      if (!event.data) return
+      if (!event.data || !isCurrent()) return
       try {
         const envelope = JSON.parse(event.data) as LiveEnvelope
         setLiveEvents(current => [envelope, ...current].slice(0, 160))
@@ -353,30 +371,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (['task-updated', 'bob-session-done', 'conversation-updated', 'conversation-messages-changed', 'project-updated', 'artifacts-updated', 'schedule-updated'].includes(envelope.type)) {
           void refreshHistory()
         }
+        if (['settings-updated', 'ica-usage-updated', 'bob-shell-changed', 'bob-auth-changed'].includes(envelope.type)) {
+          void api.bootstrap().then(value => { if (isCurrent()) setBootstrap(value) }).catch(() => undefined)
+        }
         if (envelope.type === 'approval-required' || envelope.type === 'approval-resolved') {
           void refreshApprovals()
         }
         if (envelope.type === 'approval-required' && !pushToken.current) {
           const body = typeof payload.humanDescription === 'string' ? payload.humanDescription : translate(language, 'notificationApproval')
           void Notifications.scheduleNotificationAsync({
-            content: { title: translate(language, 'notificationApproval'), body: body.slice(0, 180), data: { taskId: payload.taskId } },
+            content: { title: translate(language, 'notificationApproval'), body: body.slice(0, 180), data: { taskId: payload.taskId, desktopId } },
             trigger: null,
           }).catch(() => undefined)
         }
-        if (envelope.type === 'bob-session-done' && !pushToken.current) {
+        if (envelope.type === 'bob-session-done' && !['cancelled', 'awaiting_approval'].includes(sessionExecutionStatus(payload))) {
           const success = payload.success === true
           const content = typeof payload.fullOutput === 'string' ? payload.fullOutput : typeof payload.error === 'string' ? payload.error : ''
-          void Notifications.scheduleNotificationAsync({
-            content: {
-              title: translate(language, success ? 'notificationTaskDone' : 'notificationTaskFailed'),
-              body: content.trim().slice(0, 180) || translate(language, success ? 'taskCompleted' : 'taskFailed'),
-              data: { conversationId: payload.conversationId, taskId: payload.taskId },
-            },
-            trigger: null,
-          }).catch(() => undefined)
-        }
-        if (envelope.type === 'bob-session-done' && typeof payload.conversationId === 'string' && payload.conversationId !== activeConversationId.current) {
-          setUnreadConversationIds(current => current.includes(payload.conversationId as string) ? current : [...current, payload.conversationId as string])
+          if (!pushToken.current) {
+            void Notifications.scheduleNotificationAsync({
+              content: {
+                title: translate(language, success ? 'notificationTaskDone' : 'notificationTaskFailed'),
+                body: content.trim().slice(0, 180) || translate(language, success ? 'taskCompleted' : 'taskFailed'),
+                data: { conversationId: payload.conversationId, taskId: payload.taskId, desktopId },
+              },
+              trigger: null,
+            }).catch(() => undefined)
+          }
+          if (typeof payload.conversationId === 'string' && payload.conversationId !== activeConversationId.current) {
+            setUnreadConversationIds(current => current.includes(payload.conversationId as string) ? current : [...current, payload.conversationId as string])
+          }
         }
       } catch { /* ignore malformed live envelopes and keep the stream open */ }
     }
@@ -384,60 +407,80 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     events.addEventListener('message', onMessage)
     events.addEventListener('error', onError)
     return () => {
+      disposed = true
       events.removeAllEventListeners()
       events.close()
       setLiveConnected(false)
     }
-  }, [api, connection?.accessToken, language, refreshApprovals, refreshHistory, applyConnectionUpdate])
+  }, [active, api, connection?.accessToken, language, refreshApprovals, refreshHistory, applyConnectionUpdate])
 
   useEffect(() => {
     const response = Notifications.addNotificationResponseReceivedListener(event => {
-      const value = event.notification.request.content.data?.conversationId
-      if (typeof value === 'string') setNotificationConversationId(value)
+      const data = event.notification.request.content.data
+      const value = data?.conversationId
+      if ((data?.desktopId === activeDesktopRef.current || (!data?.desktopId && desktopProfilesRef.current.length === 1)) && typeof value === 'string') setNotificationConversationId(value)
     })
     void Notifications.getLastNotificationResponseAsync().then(event => {
-      const value = event?.notification.request.content.data?.conversationId
-      if (typeof value === 'string') setNotificationConversationId(value)
+      const data = event?.notification.request.content.data
+      const value = data?.conversationId
+      if ((data?.desktopId === activeDesktopRef.current || (!data?.desktopId && desktopProfilesRef.current.length === 1)) && typeof value === 'string') setNotificationConversationId(value)
     }).catch(() => undefined)
     return () => response.remove()
   }, [])
 
-  const connect = useCallback(async (link: string) => {
-    const next = parseConnectionLink(link)
-    const nextApi = new BobApi(next)
-    const { bootstrap: remote, history: snapshot, usage: remoteUsage } = await verifyConnection(nextApi)
-    const storedLanguage = await SecureStore.getItemAsync(LANGUAGE_KEY)
-    await SecureStore.setItemAsync(CONNECTION_KEY, JSON.stringify(next))
-    setConnection(next)
-    setBootstrap(remote)
-    setUsage(remoteUsage)
-    setHistory(snapshot)
-    setHistoryError(false)
-    setApiConnected(true)
-    if (!storedLanguage && (remote.settings.language === 'fr' || remote.settings.language === 'en' || remote.settings.language === 'es')) {
-      setLanguageState(remote.settings.language)
-    }
+  const unregisterPreviousPush = useCallback(() => {
+    const previous = connectionRef.current, token = pushToken.current
+    pushToken.current = null
+    if (previous && token) pushQueue.current = pushQueue.current.catch(() => {}).then(() => new BobApi(previous).unregisterPushToken({ token })).catch(() => {})
   }, [])
+  const connect = useCallback(async (link: string, name = '') => {
+    if (desktopOperation.current) throw new Error('desktop-busy')
+    desktopOperation.current = true; setSwitchingDesktop(true)
+    try {
+      const next = parseConnectionLink(link)
+      const snapshot = await verifyConnection(new BobApi(next))
+      const library = await desktopStore.save(next, name)
+      unregisterPreviousPush(); applyLibrary(library); resetRemote(next)
+      setBootstrap(snapshot.bootstrap); setUsage(snapshot.usage); setHistory(snapshot.history); setApiConnected(true); setHistoryLoading(false)
+    } finally { desktopOperation.current = false; setSwitchingDesktop(false) }
+  }, [applyLibrary, resetRemote, unregisterPreviousPush])
 
+  const selectDesktop = useCallback(async (id: string) => {
+    if (desktopOperation.current) throw new Error('desktop-busy')
+    desktopOperation.current = true; setSwitchingDesktop(true)
+    try {
+      const next = await desktopStore.get(id)
+      const library = await desktopStore.select(id)
+      const unread = await SecureStore.getItemAsync(`${UNREAD_KEY}_${id}`).catch(() => null)
+      unregisterPreviousPush(); applyLibrary(library); resetRemote(next)
+      try { const ids = JSON.parse(unread ?? '[]'); if (Array.isArray(ids)) setUnreadConversationIds(ids.filter(v => typeof v === 'string')) } catch { /* Optional badges. */ }
+      void loadSelected(next, id)
+    } finally { desktopOperation.current = false; setSwitchingDesktop(false) }
+  }, [applyLibrary, loadSelected, resetRemote, unregisterPreviousPush])
+  const renameDesktop = useCallback(async (id: string, name: string) => {
+    const library = await desktopStore.rename(id, name); setDesktops(library.profiles)
+  }, [])
+  const openRemoteResult = useCallback(async (desktopId: string, conversationId: string) => {
+    if (activeDesktopRef.current !== desktopId) await selectDesktop(desktopId)
+    setNotificationConversationId(conversationId)
+  }, [selectDesktop])
+  const removeDesktop = useCallback(async (id: string) => {
+    if (desktopOperation.current) throw new Error('desktop-busy')
+    desktopOperation.current = true; setSwitchingDesktop(true)
+    try {
+      const library = await desktopStore.remove(id)
+      if (activeDesktopRef.current === id) { unregisterPreviousPush(); resetRemote(null) }
+      applyLibrary(library)
+      await SecureStore.deleteItemAsync(`${UNREAD_KEY}_${id}`).catch(() => {})
+    } finally { desktopOperation.current = false; setSwitchingDesktop(false) }
+  }, [applyLibrary, resetRemote, unregisterPreviousPush])
+  // Disconnect retains the saved desktop, so returning never needs another QR scan.
   const disconnect = useCallback(async () => {
-    if (api && pushToken.current) {
-      await api.unregisterPushToken({ token: pushToken.current }).catch(() => undefined)
-      pushToken.current = null
-    }
-    await SecureStore.deleteItemAsync(CONNECTION_KEY)
-    setConnection(null)
-    setBootstrap(null)
-    setUsage(null)
-    setHistory(null)
-    setHistoryError(false)
-    setApiConnected(false)
-    setLiveEvents([])
-    setApprovals([])
-    setNotificationConversationId(null)
-    setUnreadConversationIds([])
-    activeConversationId.current = null
-    await SecureStore.deleteItemAsync(UNREAD_KEY)
-  }, [api])
+    if (desktopOperation.current) throw new Error('desktop-busy')
+    desktopOperation.current = true; setSwitchingDesktop(true)
+    try { const library = await desktopStore.select(null); unregisterPreviousPush(); resetRemote(null); applyLibrary(library) }
+    finally { desktopOperation.current = false; setSwitchingDesktop(false) }
+  }, [applyLibrary, resetRemote, unregisterPreviousPush])
 
   const setLanguage = useCallback(async (next: Language) => {
     await SecureStore.setItemAsync(LANGUAGE_KEY, next)
@@ -456,7 +499,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const connected = Boolean(connection && apiConnected)
 
   return (
-    <AppContext.Provider value={{ ready, connection, api, bootstrap, usage, history, historyLoading, historyError, connected, liveConnected, liveEvents, approvals, notificationConversationId, unreadConversationIds, language, t, connect, disconnect, setLanguage, refreshBootstrap, refreshUsage, refreshHistory, refreshApprovals, clearNotificationTarget, markConversationRead, setActiveConversationId }}>
+    <AppContext.Provider value={{ openRemoteResult, ready, connection, api, bootstrap, usage, history, historyLoading, historyError, connected, liveConnected, liveEvents, approvals, notificationConversationId, unreadConversationIds, language, t, desktops, activeDesktopId, switchingDesktop, desktopLibraryError, retryDesktops, selectDesktop, renameDesktop, removeDesktop, connect, disconnect, setLanguage, refreshBootstrap, refreshUsage, refreshHistory, refreshApprovals, clearNotificationTarget, markConversationRead, setActiveConversationId }}>
       {children}
     </AppContext.Provider>
   )

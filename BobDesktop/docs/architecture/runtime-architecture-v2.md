@@ -43,7 +43,7 @@ permission system.
 - All deployed Bob skills: **221 MB**.
 - Bob Work application data (database, backups, artifacts/cache): **147 MB**.
 - `~/.bob/runtimes`: empty payload (Docling runtime directory exists but no installed runtime).
-- Host Python: **3.9.6**. Host Node: **22.16.0**.
+- Host Python: **3.9.6**. Host Node: **24.21.0 LTS**.
 - Host Python packages observed: NumPy 1.26.4, pandas 2.2.3, SciPy 1.13.1,
   PyArrow 20.0.0, openpyxl 3.1.2. Polars, DuckDB, Plotly and Qiskit are absent.
 

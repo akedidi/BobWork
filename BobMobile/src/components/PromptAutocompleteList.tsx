@@ -1,8 +1,22 @@
 import { Ionicons } from '@expo/vector-icons'
 import React from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { PromptAutocompleteItem } from '../promptAutocomplete'
+import { promptCapabilityAppearance } from '../promptCapabilities'
+
+function itemIcon(item: PromptAutocompleteItem) {
+  if (item.kind === 'slash') return 'terminal-outline' as const
+  if (item.kind === 'db') return 'server-outline' as const
+  if (item.kind === 'mcp') return 'git-network-outline' as const
+  if (item.kind === 'skill') return 'sparkles-outline' as const
+  if (item.kind === 'integration') return 'link-outline' as const
+  if (item.kind === 'agent') return 'person-outline' as const
+  if (item.kind === 'team') return 'people-outline' as const
+  if (item.kind === 'workflow') return 'git-branch-outline' as const
+  if (item.kind === 'api') return 'code-slash-outline' as const
+  return 'extension-puzzle-outline' as const
+}
 
 export function PromptAutocompleteList({
   items,
@@ -13,32 +27,37 @@ export function PromptAutocompleteList({
   title: string
   onSelect: (item: PromptAutocompleteItem) => void
 }) {
+  const { colors, scheme } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   if (items.length === 0) return null
   return (
     <View style={styles.popover} accessibilityRole="menu">
       <Text style={styles.title}>{title}</Text>
       <ScrollView style={styles.list} keyboardShouldPersistTaps="always" nestedScrollEnabled>
-        {items.map(item => (
-          <Pressable key={item.id} style={styles.row} onPress={() => onSelect(item)} accessibilityRole="menuitem">
-            <View style={styles.icon}><Ionicons name={item.kind === 'slash' ? 'terminal-outline' : item.kind === 'db' ? 'server-outline' : item.kind === 'mcp' ? 'git-network-outline' : item.kind === 'skill' ? 'sparkles-outline' : 'extension-puzzle-outline'} size={16} color={colors.accent} /></View>
+        {items.map(item => {
+          const color = item.kind === 'slash' ? colors.text : promptCapabilityAppearance(scheme).colors[item.kind]
+          return <Pressable testID={`prompt-autocomplete-${item.id}`} key={item.id} style={({ pressed }) => [styles.row, pressed && styles.pressed]} onPress={() => onSelect(item)} accessible accessibilityRole="button" accessibilityLabel={item.label} accessibilityHint={item.subtitle}>
+            <View style={styles.icon}><Ionicons name={itemIcon(item)} size={16} color={color} /></View>
             <View style={styles.text}>
               <Text style={styles.label} numberOfLines={1}>{item.label}</Text>
               <Text style={styles.subtitle} numberOfLines={1}>{item.subtitle}</Text>
             </View>
           </Pressable>
-        ))}
+        })}
       </ScrollView>
     </View>
   )
 }
 
-const styles = StyleSheet.create({
-  popover: { maxHeight: 238, marginBottom: 8, overflow: 'hidden', borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
-  title: { paddingHorizontal: 12, paddingTop: 9, paddingBottom: 6, color: colors.textMuted, fontSize: 10, fontWeight: '900', textTransform: 'uppercase', letterSpacing: .6 },
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
+  popover: { maxHeight: 238, marginBottom: 8, overflow: 'hidden', borderRadius: 18, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, backgroundColor: colors.surface },
+  title: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 6, color: colors.textMuted, fontSize: 12, fontWeight: '500' },
   list: { maxHeight: 200 },
-  row: { minHeight: 47, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-  icon: { width: 29, height: 29, alignItems: 'center', justifyContent: 'center', borderRadius: 9, backgroundColor: colors.accentSoft },
+  row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 14, paddingVertical: 7 },
+  icon: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, minWidth: 0 },
-  label: { color: colors.text, fontSize: 12, fontWeight: '800' },
-  subtitle: { color: colors.textMuted, fontSize: 9, marginTop: 2 },
+  label: { color: colors.text, fontSize: 14, fontWeight: '500' },
+  subtitle: { color: colors.textMuted, fontSize: 11, marginTop: 2 },
+  pressed: { backgroundColor: colors.surfaceRaised },
 })

@@ -1,12 +1,19 @@
+#[path = "remote_bob.rs"]
+mod bob_features;
+#[path = "remote_work.rs"]
+mod delegated_work;
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::approval::ResolveApprovalInput;
 use crate::models::artifact::Artifact;
 use crate::models::conversation::CreateConversationInput;
 use crate::models::project::{CreateProjectInput, UpdateProjectInput};
+use crate::packs::manager::PackManager;
+use crate::packs::model::ComponentKind;
 use crate::services::artifact::ArtifactService;
 use crate::services::bob::BobService;
 use crate::services::conversation::ConversationService;
+use crate::services::ica;
 use crate::services::integration_oauth::IntegrationOAuthService;
 use crate::services::map_mcp::MapMcpService;
 use crate::services::plugin::PluginService;
@@ -24,9 +31,8 @@ use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -191,9 +197,7 @@ impl RemoteControlService {
         if self.generation.load(Ordering::SeqCst) != generation {
             return Ok(());
         }
-        let mut token_bytes = [0u8; 32];
-        rand::thread_rng().fill_bytes(&mut token_bytes);
-        let token = URL_SAFE_NO_PAD.encode(token_bytes);
+        let token = crate::services::long_work::remote_token()?;
         let (events, _) = broadcast::channel(512);
         let listeners = forward_live_events(&app_handle, events.clone());
         let remote_status = self.status.clone();
@@ -269,6 +273,14 @@ impl RemoteControlService {
 
     pub fn stop(&self, app: &tauri::AppHandle) {
         self.shutdown_inner(app, true);
+        if let Err(error) = crate::services::keychain::SecretVaultService::new().delete("remote-control-pairing") {
+            tracing::warn!("Unable to revoke mobile pairing: {error}");
+        }
+    }
+
+    pub async fn restart(&self, app: tauri::AppHandle) -> AppResult<()> {
+        self.shutdown_inner(&app, false);
+        self.start(app).await
     }
 
     fn shutdown_inner(&self, app: &tauri::AppHandle, emit_disabled: bool) {
@@ -387,6 +399,8 @@ fn forward_live_events(app: &tauri::AppHandle, sender: broadcast::Sender<Value>)
         "bob-token",
         "bob-activity",
         "bob-session-done",
+        "bob-shell-changed",
+        "bob-auth-changed",
         "task-updated",
         "approval-required",
         "approval-resolved",
@@ -396,6 +410,8 @@ fn forward_live_events(app: &tauri::AppHandle, sender: broadcast::Sender<Value>)
         "artifacts-updated",
         "schedule-updated",
         "catalog-updated",
+        "settings-updated",
+        "ica-usage-updated",
     ]
     .into_iter()
     .map(|event_name| {
@@ -645,10 +661,7 @@ async fn run_cloudflared_session(
     if found_url {
         CloudflaredSessionOutcome::UrlPublished
     } else {
-        CloudflaredSessionOutcome::Exited {
-            found_url,
-            detail,
-        }
+        CloudflaredSessionOutcome::Exited { found_url, detail }
     }
 }
 
@@ -1130,8 +1143,29 @@ struct ApiState {
     remote_status: Arc<Mutex<RemoteControlStatus>>,
 }
 
+/// Internal transport used by the native Telegram client. This creates no HTTP
+/// listener and no tunnel; it calls exactly the same authenticated Mobile API.
+pub(super) fn telegram_api(app: tauri::AppHandle) -> (Router, String) {
+    let token=super::telegram::local_api_token();
+    let remote=app.state::<RemoteControlService>();
+    let state=ApiState { app:app.clone(),token:Arc::new(token.clone()),upload_dir:remote.upload_dir.clone(),events:broadcast::channel(32).0,remote_status:remote.status.clone() };
+    (api_router(state),token)
+}
+
 fn api_router(state: ApiState) -> Router {
     Router::new()
+        .route("/api/v1/work/capabilities",get(delegated_work::capabilities))
+        .route("/api/v1/work/{id}",get(delegated_work::status).put(delegated_work::submit))
+        .route("/api/v1/bob/features",get(bob_features::features))
+        .route("/api/v1/bob/installation",axum::routing::post(bob_features::installation))
+        .route("/api/v1/bob/auth",axum::routing::post(bob_features::authentication))
+        .route("/api/v1/bob/operations/{id}",get(bob_features::operation))
+        .route("/api/v1/conversations/{id}/bob/review-options",get(bob_features::review_options))
+        .route("/api/v1/conversations/{id}/bob/review",axum::routing::post(bob_features::review))
+        .route("/api/v1/conversations/{id}/bob/restore-targets",get(bob_features::targets))
+        .route("/api/v1/conversations/{id}/bob/restore-preview",axum::routing::post(bob_features::preview))
+        .route("/api/v1/conversations/{id}/bob/restore",axum::routing::post(bob_features::restore))
+        .route("/api/v1/tasks/{id}/bob-session",get(bob_features::session_state).post(bob_features::session))
         .route("/api/v1/health", get(health))
         .route("/api/v1/connection", get(connection_info))
         .route("/api/v1/bootstrap", get(bootstrap))
@@ -1142,6 +1176,10 @@ fn api_router(state: ApiState) -> Router {
         .route(
             "/api/v1/settings/execution-mode",
             axum::routing::patch(update_execution_mode),
+        )
+        .route(
+            "/api/v1/settings/agent-runtime",
+            axum::routing::patch(update_agent_runtime),
         )
         .route("/api/v1/usage", get(usage_status))
         .route("/api/v1/sync", get(sync_snapshot))
@@ -1377,6 +1415,7 @@ fn mobile_push_registrations(db: &Database) -> Vec<RemotePushRegistration> {
 }
 
 async fn send_mobile_pushes(app: &tauri::AppHandle, event_type: &str, payload: &Value) {
+    if event_type == "bob-session-done" && (payload["cancelled"] == true || payload["awaitingPermission"] == true) { return; }
     let db = app.state::<Database>();
     let registrations = mobile_push_registrations(&db);
     if registrations.is_empty() {
@@ -1553,7 +1592,9 @@ async fn bootstrap(State(state): State<ApiState>, headers: HeaderMap) -> ApiResu
     let bob = state.app.state::<BobService>();
     Ok(Json(json!({
         "apiVersion": API_VERSION,
-        "bobAvailable": bob.detect().found,
+        "bobFeatures": {"protocolVersion":1,"acp":crate::services::release_agent_support::supports("bob")&&bob.supports_interactive_acp(),"review":crate::services::release_agent_support::supports("bob"),"restore":crate::services::release_agent_support::supports("bob"),"metrics":true},
+        "agentSupport": crate::services::release_agent_support::sources(),
+        "bobAvailable": crate::services::release_agent_support::supports("bob") && bob.detect().found,
         "settings": {
             "theme": settings.theme,
             "language": settings.language,
@@ -1568,8 +1609,59 @@ async fn bootstrap(State(state): State<ApiState>, headers: HeaderMap) -> ApiResu
             "currentLatitude": settings.current_latitude,
             "currentLongitude": settings.current_longitude,
             "currentLocationUpdatedAt": settings.current_location_updated_at,
-        }
+        },
+        "ica": ica_runtime_payload(&settings, Some(&db)),
     })))
+}
+
+fn ica_runtime_payload(
+    settings: &crate::models::settings::AppSettings,
+    db: Option<&Database>,
+) -> Value {
+    let key_present = ica::credentials_available(&settings.ica_api_url);
+    let ready = ica::is_ready(
+        key_present,
+        &settings.ica_api_url,
+        &settings.ica_verified_url,
+    );
+    let provider = if ready
+        && (!crate::services::release_agent_support::supports("bob")
+            || ica::is_ica_provider(&settings.agent_provider))
+    {
+        "ica"
+    } else {
+        "bob"
+    };
+    let runtimes =
+        ["ica", "ollama", "custom"]
+            .into_iter()
+            .filter(|kind| crate::services::release_agent_support::supports(kind))
+            .filter_map(|kind| {
+                let profile = settings.inference_profile(kind);
+                let profile_ready = ica::is_ready(
+                    ica::credentials_available(&profile.api_url),
+                    &profile.api_url,
+                    &profile.verified_url,
+                );
+                profile_ready.then(|| json!({
+                "kind": kind,
+                "defaultModel": profile.default_model,
+                "reasoningEffort": ica::normalize_reasoning_effort(&profile.reasoning_effort),
+                "models": profile.known_models,
+            }))
+            })
+            .collect::<Vec<_>>();
+    json!({
+        "ready": ready,
+        "agentProvider": provider,
+        "endpointKind": settings.ica_endpoint_kind,
+        "defaultModel": settings.ica_default_model,
+        "reasoningEffort": ica::normalize_reasoning_effort(&settings.ica_reasoning_effort),
+        "models": if ready { settings.ica_known_models.clone() } else { Vec::<String>::new() },
+        "usage": db.map(ica::load_usage),
+        "modelWindows": db.map(ica::load_model_windows).unwrap_or_default(),
+        "runtimes": runtimes,
+    })
 }
 
 #[derive(Deserialize)]
@@ -1653,6 +1745,116 @@ async fn update_execution_mode(
         "sandboxMode": settings.sandbox_mode,
         "executionMode": if settings.sandbox_mode { "sandbox" } else { "direct_disk" },
     })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentRuntimeInput {
+    agent_provider: Option<String>,
+    ica_endpoint_kind: Option<String>,
+    ica_default_model: Option<String>,
+    ica_reasoning_effort: Option<String>,
+}
+
+fn persist_agent_runtime(
+    db: &Database,
+    app: &tauri::AppHandle,
+    input: &AgentRuntimeInput,
+) -> Result<crate::models::settings::AppSettings, ApiError> {
+    if input.agent_provider.is_none()
+        && input.ica_endpoint_kind.is_none()
+        && input.ica_default_model.is_none()
+        && input.ica_reasoning_effort.is_none()
+    {
+        return Ok(SettingsService::new().get(db)?);
+    }
+    let mut settings = SettingsService::new().get(db)?;
+    if let Some(kind) = input.ica_endpoint_kind.as_deref() {
+        let kind = ica::normalize_endpoint_kind(kind);
+        if !crate::services::release_agent_support::supports(&kind) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("La source {kind} n’est pas incluse dans cette release."),
+            ));
+        }
+        let profile = settings.inference_profile(&kind);
+        let profile_ready = ica::is_ready(
+            ica::credentials_available(&profile.api_url),
+            &profile.api_url,
+            &profile.verified_url,
+        );
+        if !profile_ready {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Ce runtime n’est pas configuré sur le Mac.".into(),
+            ));
+        }
+        settings.ica_profiles.insert(
+            settings.ica_endpoint_kind.clone(),
+            settings.active_inference_profile(),
+        );
+        settings.select_inference_profile(&kind);
+    }
+    let ready = ica::is_ready(
+        ica::credentials_available(&settings.ica_api_url),
+        &settings.ica_api_url,
+        &settings.ica_verified_url,
+    );
+    if let Some(provider) = input.agent_provider.as_deref() {
+        if ica::is_ica_provider(provider) {
+            if !crate::services::release_agent_support::supports(&settings.ica_endpoint_kind) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "La source {} n’est pas incluse dans cette release.",
+                        settings.ica_endpoint_kind
+                    ),
+                ));
+            }
+            if !ready {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "ICA n’est pas configuré. Enregistrez l’URL et la clé, puis lancez le test de prédiction dans Réglages → ICA.".into(),
+                ));
+            }
+            settings.agent_provider = "ica".into();
+        } else {
+            if !crate::services::release_agent_support::supports("bob") {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Bob n’est pas inclus dans cette release.".into(),
+                ));
+            }
+            settings.agent_provider = "bob".into();
+        }
+    }
+    if let Some(model) = input
+        .ica_default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        settings.ica_default_model = model.to_string();
+    }
+    if let Some(effort) = input.ica_reasoning_effort.as_deref() {
+        settings.ica_reasoning_effort = ica::normalize_reasoning_effort(effort).to_string();
+    }
+    SettingsService::new().update_all(db, &settings)?;
+    let _ = app.emit("settings-updated", ica_runtime_payload(&settings, Some(db)));
+    Ok(settings)
+}
+
+async fn update_agent_runtime(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    Json(input): Json<AgentRuntimeInput>,
+) -> ApiResult<Value> {
+    authorize(&headers, &state.token)?;
+    let db = state.app.state::<Database>();
+    let settings = persist_agent_runtime(&db, &state.app, &input)?;
+    Ok(Json(
+        json!({ "ica": ica_runtime_payload(&settings, Some(&db)) }),
+    ))
 }
 
 async fn usage_status(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult<Value> {
@@ -1885,6 +2087,7 @@ async fn get_task_detail(
                 "title": event.title,
                 "content": event.content,
                 "toolName": event.tool_name,
+                "payload": bob_features::activity_payload(&event.event_type,&event.payload),
                 "createdAt": event.created_at,
             })
         })
@@ -2027,6 +2230,11 @@ async fn start_task_follow_up(
         resume_task_id,
         None,
         None,
+        None,
+        None,
+        None,
+        None,
+        None,
         state.app.state::<BobService>(),
         state
             .app
@@ -2055,7 +2263,7 @@ async fn list_approvals(
 ) -> ApiResult<Value> {
     authorize(&headers, &state.token)?;
     let approvals =
-        crate::commands::approval::get_pending_approvals(state.app.state::<Database>()).await?;
+        crate::commands::approval::get_pending_approvals(state.app.state::<Database>(), state.app.state::<crate::services::bob::BobService>()).await?;
     let approvals = if let Some(conversation_id) = query.conversation_id {
         let db = state.app.state::<Database>();
         approvals
@@ -2167,6 +2375,7 @@ struct CreateRemoteProject {
     name: String,
     description: Option<String>,
     objective: Option<String>,
+    color: Option<String>,
     local_path: Option<String>,
     default_mode: Option<String>,
     custom_instructions: Option<String>,
@@ -2186,6 +2395,7 @@ struct UpdateRemoteProject {
     name: Option<String>,
     description: Option<String>,
     objective: Option<String>,
+    color: Option<String>,
     default_mode: Option<String>,
     custom_instructions: Option<String>,
     language: Option<String>,
@@ -2214,6 +2424,7 @@ async fn create_project(
             name: input.name.trim().to_string(),
             description: input.description,
             objective: input.objective,
+            color: input.color,
             local_path: input.local_path,
             custom_instructions: input.custom_instructions,
             language: input.language,
@@ -2299,6 +2510,7 @@ async fn update_remote_project(
             name: input.name.map(|value| value.trim().to_string()),
             description: input.description,
             objective: input.objective,
+            color: input.color,
             custom_instructions: input.custom_instructions,
             language: input.language,
             memory_enabled: input.memory_enabled,
@@ -2404,6 +2616,9 @@ fn remote_conversation_items(
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1).unwrap_or(false))),
                 )
                 .ok();
+            let (first_user,last_preview,last_at,message_count,project_name):(Option<String>,Option<String>,Option<String>,i64,Option<String>)=conn.query_row(
+                "SELECT (SELECT substr(content,1,600) FROM messages WHERE conversation_id=?1 AND author='user' ORDER BY created_at,id LIMIT 1), (SELECT substr(content,1,180) FROM messages WHERE conversation_id=?1 AND author IN ('user','assistant') AND send_state='sent' ORDER BY created_at DESC,id DESC LIMIT 1), MAX(created_at), COUNT(*), (SELECT name FROM projects WHERE id=?2) FROM messages WHERE conversation_id=?1",
+                rusqlite::params![&conversation.id,&conversation.project_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap_or_default();
             let match_snippet = snippets.and_then(|values| values.get(&conversation.id));
             let conversation = canonicalize_serialized_mode(
                 serde_json::to_value(conversation).unwrap_or_default(),
@@ -2414,6 +2629,11 @@ fn remote_conversation_items(
                 "taskState": latest_task.as_ref().map(|task| task.0.as_str()),
                 "scheduled": latest_task.map(|task| task.1).unwrap_or(false),
                 "matchSnippet": match_snippet,
+                "firstUserMessage": first_user,
+                "lastMessagePreview": last_preview,
+                "lastMessageAt": last_at,
+                "messageCount": message_count,
+                "projectName": project_name,
             })
         })
         .collect::<Vec<_>>();
@@ -3206,6 +3426,14 @@ struct SendRemotePrompt {
     /// keeps the remote default (ask for every composer group).
     #[serde(default)]
     task_approval: Option<crate::services::bob::TaskApprovalConfig>,
+    #[serde(default)]
+    agent_provider: Option<String>,
+    #[serde(default)]
+    ica_endpoint_kind: Option<String>,
+    #[serde(default)]
+    ica_model: Option<String>,
+    #[serde(default)]
+    ica_reasoning_effort: Option<String>,
 }
 
 async fn send_prompt(
@@ -3266,11 +3494,17 @@ async fn dispatch_remote_prompt(
         &input.mcp_names,
         &input.db_names,
     );
-    let message = if mentions.is_empty() {
-        prompt.to_string()
-    } else {
-        format!("{}\n\n{}", mentions.join(" "), prompt)
-    };
+    persist_agent_runtime(
+        &db,
+        &state.app,
+        &AgentRuntimeInput {
+            agent_provider: input.agent_provider.clone(),
+            ica_endpoint_kind: input.ica_endpoint_kind.clone(),
+            ica_default_model: input.ica_model.clone(),
+            ica_reasoning_effort: input.ica_reasoning_effort.clone(),
+        },
+    )?;
+    let message = prompt_with_capability_mentions(prompt, &mentions);
     let result = crate::commands::bob::send_message(
         state.app.clone(),
         conversation_id,
@@ -3281,6 +3515,11 @@ async fn dispatch_remote_prompt(
         input.resume_task_id,
         Some(input.plugin_ids),
         input.task_approval,
+        input.agent_provider,
+        input.ica_model,
+        input.ica_reasoning_effort,
+        input.ica_endpoint_kind,
+        None,
         state.app.state::<BobService>(),
         state
             .app
@@ -3314,6 +3553,21 @@ fn capability_mentions(
                 .map(|name| format!("@db:{name}")),
         )
         .collect()
+}
+
+fn prompt_with_capability_mentions(prompt: &str, mentions: &[String]) -> String {
+    let existing = prompt.split_whitespace().collect::<HashSet<_>>();
+    let mut seen = HashSet::new();
+    let missing = mentions
+        .iter()
+        .filter(|mention| seen.insert(mention.as_str()) && !existing.contains(mention.as_str()))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{}\n\n{}", missing.join(" "), prompt)
+    }
 }
 
 fn valid_resource_mention(value: &str) -> bool {
@@ -3605,6 +3859,12 @@ fn integration_entries(
     (integrations, connected_by_id)
 }
 
+fn api_catalog_entry(name: &str, enabled: bool, config: &Value) -> Option<Value> {
+    if config["env"]["BOB_WORK_API_KIND"]!="rest" {return None;}
+    let id=config["env"]["BOB_WORK_API_ID"].as_str().unwrap_or(name);
+    Some(json!({"id":id,"name":name,"enabled":enabled}))
+}
+
 async fn catalog(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult<Value> {
     authorize(&headers, &state.token)?;
     let db = state.app.state::<Database>();
@@ -3614,6 +3874,7 @@ async fn catalog(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult
     let plugins = PluginService::new()
         .get_all(&db)?
         .into_iter()
+        .filter(|plugin| !crate::services::ica_catalog::is_ica_plugin_id(&plugin.id))
         .map(|plugin| {
             let builtin = plugin
                 .manifest
@@ -3650,6 +3911,13 @@ async fn catalog(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult
                 "tools": plugin_tools(&plugin.manifest),
                 "configuration": configuration,
                 "requiresMacConfiguration": !integration_ready || other_setup_required,
+                "runtime": if plugin.manifest.get("productFamily").and_then(Value::as_str) == Some("ICA")
+                    || crate::services::ica_catalog::is_ica_plugin_id(&plugin.id)
+                {
+                    "ica"
+                } else {
+                    ""
+                },
             })
         })
         .collect::<Vec<_>>();
@@ -3688,9 +3956,14 @@ async fn catalog(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult
                 "icon": skill.icon,
                 "nestedCount": child_skills.len(),
                 "childSkills": child_skills,
+                "runtime": if crate::services::ica_catalog::is_ica_runtime_scope(&skill.scope) { "ica" } else { "" },
             })
         })
         .collect::<Vec<_>>();
+    let apis=WorkspaceService::new().list_mcp_servers().into_iter().filter_map(|server| {
+        let config=WorkspaceService::new().read_mcp_server_config(&server.name)?;
+        api_catalog_entry(&server.name,server.enabled,&config)
+    }).collect::<Vec<_>>();
     let mcp_servers = WorkspaceService::new()
         .list_mcp_servers()
         .into_iter()
@@ -3716,12 +3989,39 @@ async fn catalog(State(state): State<ApiState>, headers: HeaderMap) -> ApiResult
             })
         })
         .collect::<Vec<_>>();
+    let capabilities = PackManager::from_environment(None, "user")
+        .ok()
+        .and_then(|manager| manager.list().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|pack| pack.enabled)
+        .flat_map(|pack| {
+            let pack_id = pack.pack_id;
+            pack.components.into_iter().filter_map(move |component| {
+                let kind = match component.kind {
+                    ComponentKind::Agent => "agent",
+                    ComponentKind::Team => "team",
+                    ComponentKind::Workflow => "workflow",
+                    _ => return None,
+                };
+                Some(json!({
+                    "id": component.id,
+                    "kind": kind,
+                    "name": component.name,
+                    "description": component.description,
+                    "packId": pack_id,
+                }))
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(Json(json!({
         "plugins": plugins,
         "skills": skills,
         "integrations": integrations,
         "mcpServers": mcp_servers,
         "dbConnections": db_connections,
+        "capabilities": capabilities,
+        "apis": apis,
     })))
 }
 
@@ -3814,8 +4114,12 @@ async fn update_remote_skill(
     if let Some(favorite) = input.favorite {
         set_catalog_favorite(&db, format!("skill:{slug}"), favorite)?;
     }
-    let updated = find_catalog_skill(&service.list_skills(None), &slug, Some(skill.scope.as_str()))
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Skill introuvable.".into()))?;
+    let updated = find_catalog_skill(
+        &service.list_skills(None),
+        &slug,
+        Some(skill.scope.as_str()),
+    )
+    .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "Skill introuvable.".into()))?;
     let _ = state.app.emit("catalog-updated", &slug);
     Ok(Json(json!({
         "skill": {
@@ -3921,20 +4225,20 @@ async fn list_slash_commands(
 ) -> ApiResult<Value> {
     authorize(&headers, &state.token)?;
     let bob = state.app.state::<BobService>();
-    Ok(Json(json!({ "commands": bob.list_slash_commands() })))
+    Ok(Json(json!({ "commands": crate::commands::bob::list_bob_slash_commands(bob).await? })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        artifact_category, artifact_content_type, artifact_version_groups, artifact_version_key,
+        api_catalog_entry, artifact_category, artifact_content_type, artifact_version_groups, artifact_version_key,
         canonical_mobile_mode, canonicalize_serialized_mode, capability_mentions,
-        catalog_favorites, constant_time_equal, extract_cloudflare_url, is_inline_artifact,
-        is_valid_expo_push_token, manifest_string_list, owned_tunnel_command_matches,
-        plugin_configuration_labels, plugin_tools, public_dns_output_ready,
-        remote_archived_conversations, remote_conversations, remote_message, remote_projects,
-        safe_download_name, safe_file_name, set_catalog_favorite, validate_public_health_payload,
-        API_VERSION,
+        catalog_favorites, constant_time_equal, extract_cloudflare_url, ica_runtime_payload,
+        is_inline_artifact, is_valid_expo_push_token, manifest_string_list,
+        owned_tunnel_command_matches, plugin_configuration_labels, plugin_tools,
+        prompt_with_capability_mentions, public_dns_output_ready, remote_archived_conversations,
+        remote_conversations, remote_message, remote_projects, safe_download_name, safe_file_name,
+        set_catalog_favorite, validate_public_health_payload, API_VERSION,
     };
     use crate::db::Database;
     use crate::models::artifact::Artifact;
@@ -3947,10 +4251,51 @@ mod tests {
     use crate::services::workspace::WorkspaceService;
 
     #[test]
+    fn api_catalog_never_exposes_endpoint_or_auth_configuration() {
+        let config=serde_json::json!({"url":"https://private.example","headers":{"Authorization":"secret"},"env":{"BOB_WORK_API_KIND":"rest","BOB_WORK_API_ID":"demo","API_KEY":"secret"}});
+        assert_eq!(api_catalog_entry("Demo",true,&config),Some(serde_json::json!({"id":"demo","name":"Demo","enabled":true})));
+        assert!(api_catalog_entry("not-api",true,&serde_json::json!({"env":{"API_KEY":"secret"}})).is_none());
+    }
+
+    #[test]
     fn access_tokens_are_compared_without_prefix_acceptance() {
         assert!(constant_time_equal(b"same", b"same"));
         assert!(!constant_time_equal(b"same", b"same-more"));
         assert!(!constant_time_equal(b"same", b"diff"));
+    }
+
+    #[test]
+    fn ica_runtime_hides_models_until_credentials_are_ready() {
+        let mut settings = crate::models::settings::AppSettings::default();
+        settings.agent_provider = "ica".into();
+        settings.ica_known_models = vec!["gpt-4o".into()];
+        let payload = ica_runtime_payload(&settings, None);
+        assert_eq!(payload["ready"], false);
+        assert_eq!(payload["agentProvider"], "bob");
+        assert!(payload["models"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn mobile_runtime_catalog_only_exposes_ready_profiles_without_endpoint_secrets() {
+        let mut settings = crate::models::settings::AppSettings::default();
+        settings.ica_profiles.insert(
+            "ollama".into(),
+            crate::models::settings::InferenceProfile {
+                api_url: "http://127.0.0.1:11434/v1".into(),
+                default_model: "qwen3:8b".into(),
+                reasoning_effort: "medium".into(),
+                known_models: vec!["qwen3:8b".into()],
+                verified_url: "http://127.0.0.1:11434/v1".into(),
+            },
+        );
+
+        let payload = ica_runtime_payload(&settings, None);
+        let runtimes = payload["runtimes"].as_array().unwrap();
+        assert_eq!(runtimes.len(), 1);
+        assert_eq!(runtimes[0]["kind"], "ollama");
+        assert_eq!(runtimes[0]["defaultModel"], "qwen3:8b");
+        assert!(runtimes[0].get("apiUrl").is_none());
+        assert!(runtimes[0].get("apiKey").is_none());
     }
 
     #[test]
@@ -4196,6 +4541,27 @@ mod tests {
     }
 
     #[test]
+    fn mobile_prompt_does_not_duplicate_visible_capability_tokens() {
+        let mentions = vec![
+            "@plugin:visualize".into(),
+            "@skill:agent-eval".into(),
+            "@skill:agent-eval".into(),
+        ];
+
+        assert_eq!(
+            prompt_with_capability_mentions("@skill:agent-eval bonjour", &mentions),
+            "@plugin:visualize\n\n@skill:agent-eval bonjour"
+        );
+        assert_eq!(
+            prompt_with_capability_mentions(
+                "@skill:agent-eval bonjour",
+                &["@skill:agent-eval".into()]
+            ),
+            "@skill:agent-eval bonjour"
+        );
+    }
+
+    #[test]
     fn mobile_catalog_exposes_permissions_tools_and_only_required_mac_setup() {
         let manifest = serde_json::json!({
             "permissions": [{"type":"file.read"}, {"type":"network.request"}],
@@ -4312,6 +4678,11 @@ mod tests {
         let tasks = TaskService::new().get_all(&db, None).expect("mobile tasks");
         assert_eq!(projects.len(), 1);
         assert_eq!(conversations.len(), 1);
+        assert_eq!(conversations[0]["firstUserMessage"],"Bonjour depuis iOS");
+        assert_eq!(conversations[0]["projectName"],"Projet partagé");
+        assert_eq!(conversations[0]["messageCount"],1);
+        assert_eq!(conversations[0]["lastMessagePreview"],"Bonjour depuis iOS");
+        assert!(conversations[0]["lastMessageAt"].is_string());
         assert_eq!(tasks.len(), 1);
         assert_eq!(conversations[0]["conversation"]["id"], conversation.id);
         assert_eq!(

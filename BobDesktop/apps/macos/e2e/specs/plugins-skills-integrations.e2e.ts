@@ -1,6 +1,6 @@
 import { browser, expect, $ } from '@wdio/globals'
 import { resolve } from 'node:path'
-import {
+import { composerValue,
   approveConfirmations,
   clickNewProject,
   clickSidebar,
@@ -37,14 +37,14 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     await expect($('strong=Microsoft PowerPoint')).toBeDisplayed()
     await expect($('strong=Microsoft Excel')).toBeDisplayed()
 
-    const wordRow = $('//div[contains(@class, "skill-list-row")][contains(., "Microsoft Word")]')
+    const wordRow = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Microsoft Word")]')
     await expect(wordRow.$('.plugin-icon--word')).toBeDisplayed()
     await expect(wordRow.$('.plugin-icon--powerpoint')).not.toExist()
 
-    const powerpointRow = $('//div[contains(@class, "skill-list-row")][contains(., "Microsoft PowerPoint")]')
+    const powerpointRow = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Microsoft PowerPoint")]')
     await expect(powerpointRow.$('.plugin-icon--powerpoint')).toBeDisplayed()
 
-    const excelRow = $('//div[contains(@class, "skill-list-row")][contains(., "Microsoft Excel")]')
+    const excelRow = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "Microsoft Excel")]')
     await expect(excelRow.$('.plugin-icon--excel')).toBeDisplayed()
 
     await wordRow.$('button.skill-row-main').click()
@@ -60,12 +60,12 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     )
     await clickSidebar('Nouveau chat')
     await clickSidebar('Plugins')
-    const pluginRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${LOCAL_PLUGIN}")]`)
+    const pluginRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${LOCAL_PLUGIN}")]`)
     await pluginRow.waitForDisplayed({ timeout: 10_000 })
     await pluginRow.$(`input[aria-label="Désactiver le plugin ${LOCAL_PLUGIN}"]`).click()
 
     await $('button=Désactivés').click()
-    await expect($(`//div[contains(@class, "skill-list-row")][contains(., "${LOCAL_PLUGIN}")]`)).toBeDisplayed()
+    await expect($(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${LOCAL_PLUGIN}")]`)).toBeDisplayed()
     await expect($('strong=Microsoft Word')).not.toExist()
 
     await $('button=Tous').click()
@@ -84,8 +84,8 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
   })
 
   it('utilise un plugin intégré Word via le sélecteur du composeur', async () => {
-    const composer = await pickBuiltinPlugin('Microsoft Word', /@plugin:builtin-word|@skill:bob-work-microsoft-word/)
-    const prefix = (await composer.getValue()).trim()
+    const composer = await pickBuiltinPlugin('Microsoft Word', /@plugin:bob-work-microsoft-word|@skill:bob-work-microsoft-word/)
+    const prefix = (await composerValue(composer)).trim()
     await composer.setValue(`${prefix} ${USE_WORD_PROMPT}`)
     await $('button[aria-label="Envoyer le prompt"]').click()
 
@@ -99,7 +99,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
 
   it('n’expose pas un plugin désactivé dans le sélecteur du composeur', async () => {
     await clickSidebar('Plugins')
-    const pluginRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${LOCAL_PLUGIN}")]`)
+    const pluginRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${LOCAL_PLUGIN}")]`)
     await pluginRow.waitForDisplayed()
     const disableToggle = pluginRow.$(`input[aria-label="Désactiver le plugin ${LOCAL_PLUGIN}"]`)
     if (await disableToggle.isExisting()) {
@@ -113,7 +113,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     await expect(menu.$('p=Aucun plugin correspondant.')).toBeDisplayed()
 
     await clickSidebar('Plugins')
-    const rowAfterPicker = $(`//div[contains(@class, "skill-list-row")][contains(., "${LOCAL_PLUGIN}")]`)
+    const rowAfterPicker = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${LOCAL_PLUGIN}")]`)
     await rowAfterPicker.waitForDisplayed({ timeout: 8_000 })
     await approveConfirmations()
     const deleteBtn = rowAfterPicker.$(`button[aria-label="Supprimer le plugin ${LOCAL_PLUGIN}"]`)
@@ -128,7 +128,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     if (await allFilter.isExisting()) await allFilter.click()
     const search = $('input[aria-label="Rechercher un plugin"]')
     if (await search.isExisting()) await search.setValue('')
-    await expect($(`//div[contains(@class, "skill-list-row")][contains(., "${LOCAL_PLUGIN}")]`)).not.toExist()
+    await expect($(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${LOCAL_PLUGIN}")]`)).not.toExist()
   })
 
   it('crée un skill personnel et l’exécute via @skill dans une conversation', async () => {
@@ -140,7 +140,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     await expect($(`strong=${SKILL}`)).toBeDisplayed()
 
     await clickSidebar('Nouveau chat')
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.setValue(`@skill:${SKILL} ${USE_SKILL_PROMPT}`)
     await $('button[aria-label="Envoyer le prompt"]').click()
 
@@ -148,7 +148,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     await expect($('p*=synthèse locale produite')).toBeDisplayed()
 
     await clickSidebar('Skills')
-    const skillRow = $(`//div[contains(@class, "skill-list-row")][contains(., "${SKILL}")]`)
+    const skillRow = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${SKILL}")]`)
     await skillRow.$('button.skill-row-main').click()
     await approveConfirmations()
     await $('aside.skill-detail-panel').$('button=Supprimer').click()
@@ -175,7 +175,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
 
     await clickSidebar('Skills')
     await expect($('strong=bob-work-github')).toBeDisplayed()
-    const githubSkill = $(`//div[contains(@class, "skill-list-row")][contains(., "bob-work-github")]`)
+    const githubSkill = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "bob-work-github")]`)
     await githubSkill.$('button.skill-row-main').click()
     await expect($('aside[aria-label="Détails du skill bob-work-github"]')).toBeDisplayed()
   })
@@ -199,7 +199,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
     await newConversation.waitForClickable({ timeout: 12_000 })
     await newConversation.click()
     await dismissUiChrome()
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.waitForDisplayed({ timeout: 20_000 }).catch(async error => {
       // Embedded WebKit can occasionally acknowledge the project button click
       // without dispatching it. Retry the same user action once, then preserve
@@ -237,7 +237,7 @@ describe('Bob Work — plugins, skills et intégrations MCP (cas réels)', () =>
 
   it('exécute une tâche Bob qui appelle réellement le serveur MCP echo_text', async () => {
     await clickSidebar('Nouveau chat')
-    const composer = $('textarea[placeholder="Sur quoi travailler ?"]')
+    const composer = $('.composer-rich-editor[placeholder="Sur quoi travailler ?"]')
     await composer.setValue(MCP_ECHO_PROMPT)
     await $('button[aria-label="Envoyer le prompt"]').click()
 

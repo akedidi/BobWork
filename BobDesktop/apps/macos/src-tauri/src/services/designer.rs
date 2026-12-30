@@ -4,7 +4,9 @@
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
+#[cfg(test)]
+use std::io::Read;
 
 pub fn validate_design_ir(value: &Value) -> AppResult<()> {
     let root = value

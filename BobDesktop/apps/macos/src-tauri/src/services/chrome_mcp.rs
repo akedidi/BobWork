@@ -7,6 +7,7 @@ use std::process::Command;
 
 pub const CHROME_MCP_NAME: &str = "bob-work-chrome-control";
 const CHROME_MCP_SCRIPT: &str = include_str!("../../resources/chrome/chrome_mcp.py");
+const CHROME_TABS_APP: &str = include_str!("../../resources/chrome/chrome-tabs.html");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +39,7 @@ impl ChromeMcpService {
             AppError::Io(format!("Failed to create Chrome MCP directory: {}", error))
         })?;
         let script_path = bundle_dir.join("server.py");
+        std::fs::write(bundle_dir.join("chrome-tabs.html"), CHROME_TABS_APP)?;
         std::fs::write(&script_path, CHROME_MCP_SCRIPT).map_err(|error| {
             AppError::Io(format!("Failed to write Chrome MCP script: {}", error))
         })?;
@@ -123,6 +125,7 @@ impl ChromeMcpService {
         Ok(())
     }
 
+    #[cfg(not(all(target_os = "macos", not(feature = "e2e"))))]
     pub fn status(&self) -> MacosChromeControlStatus {
         self.status_for_app(&crate::app_identity::app_display_name())
     }
@@ -138,6 +141,7 @@ impl ChromeMcpService {
         }
     }
 
+    #[cfg(not(all(target_os = "macos", not(feature = "e2e"))))]
     pub fn status_for_app(&self, app_name: &str) -> MacosChromeControlStatus {
         let mut status = self.mcp_status(app_name);
         let (automation, automation_message) = Self::probe_chrome_automation_for_app(app_name);
@@ -213,6 +217,13 @@ mod tests {
     fn bundled_script_exposes_chrome_tools() {
         assert!(CHROME_MCP_SCRIPT.contains("chrome_list_tabs"));
         assert!(CHROME_MCP_SCRIPT.contains("chrome_execute_js"));
+        assert!(CHROME_MCP_SCRIPT.contains("chrome_capture_page"));
+        assert!(CHROME_MCP_SCRIPT.contains("authenticated_chrome_dom"));
+        assert!(CHROME_MCP_SCRIPT.contains("authenticated_chrome_accessibility"));
+        assert!(CHROME_MCP_SCRIPT.contains("authenticated_chrome_cookies"));
+        assert!(CHROME_MCP_SCRIPT.contains("Chrome Safe Storage"));
+        assert!(CHROME_MCP_SCRIPT.contains("use_chrome_session"));
+        assert!(CHROME_MCP_SCRIPT.contains("screenshot_paths"));
         assert!(CHROME_MCP_SCRIPT.contains("web_fetch"));
         assert!(CHROME_MCP_SCRIPT.contains("fetch_background_url"));
         assert!(CHROME_MCP_SCRIPT.contains("contentSource"));
@@ -245,8 +256,14 @@ mod tests {
                 .as_str()
                 .unwrap_or("")
                 .contains("applescript.sock"));
-            assert!(!config["env"]["BOB_WORK_APP_NAME"].as_str().unwrap_or("").is_empty());
-            assert!(!config["env"]["BOB_WORK_BUNDLE_ID"].as_str().unwrap_or("").is_empty());
+            assert!(!config["env"]["BOB_WORK_APP_NAME"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty());
+            assert!(!config["env"]["BOB_WORK_BUNDLE_ID"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty());
         }
     }
 

@@ -5,10 +5,13 @@ import { ProjectEditorModal } from '../components/ProjectEditorModal'
 import { ConnectionStatusBar } from '../components/ConnectionStatusBar'
 import { AppContext } from '../context/AppContext'
 import { modeLabel } from '../labels'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { ModeOption, ProjectMutationInput } from '../types'
 
 export function ProjectsScreen({ onOpen }: { onOpen: (projectId: string) => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, connected, history, historyError, historyLoading, refreshHistory, t } = useContext(AppContext)
   const [modes, setModes] = useState<ModeOption[]>([])
   const [loading, setLoading] = useState(true)
@@ -68,7 +71,7 @@ export function ProjectsScreen({ onOpen }: { onOpen: (projectId: string) => void
   </View>
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   list: { padding: 16, paddingBottom: 90 }, emptyList: { flexGrow: 1 },
   disabledAction: { opacity: .4 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 }, grow: { flex: 1, minWidth: 0 },

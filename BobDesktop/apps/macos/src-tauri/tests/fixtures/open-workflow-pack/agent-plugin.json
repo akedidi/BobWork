@@ -1,0 +1,17 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "workflow-fixture",
+  "version": "1.0.0",
+  "description": "Deterministic fixture for the Bob Work pack CLI",
+  "skills": [
+    { "name": "fixture-skill", "path": "skills/fixture-skill/SKILL.md" }
+  ],
+  "extensions": {
+    "bobWork": {
+      "workflows": [
+        { "id": "deterministic", "path": "workflows/deterministic.yaml" },
+        { "id": "approval", "path": "workflows/approval.yaml" }
+      ]
+    }
+  }
+}

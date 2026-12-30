@@ -214,7 +214,7 @@ impl PluginExtensionService {
                 if !valid_slug(id) {
                     errors.push(format!("Invalid hook id: {}", id));
                 }
-                if !matches!(event, "before_task" | "after_task" | "task_error") {
+                if !matches!(event, "before_task" | "after_task" | "task_error" | "session_start" | "session_resume" | "session_end") {
                     errors.push(format!("Invalid hook event for {}: {}", id, event));
                 }
                 if !entrypoints.iter().any(|candidate| {
@@ -310,10 +310,7 @@ impl PluginExtensionService {
                 }
                 if let Some(namespace) = document.get("namespace").and_then(Value::as_str) {
                     if !valid_ows_name(namespace) {
-                        errors.push(format!(
-                            "Workflow {} has an invalid document.namespace",
-                            id
-                        ));
+                        errors.push(format!("Workflow {} has an invalid document.namespace", id));
                     }
                 }
                 let Some(tasks) = workflow.get("do").and_then(Value::as_array) else {
@@ -332,10 +329,7 @@ impl PluginExtensionService {
                 let mut seen_tasks = std::collections::HashSet::new();
                 for task_item in tasks {
                     let Some(map) = task_item.as_object() else {
-                        errors.push(format!(
-                            "Workflow {} tasks must be single-key objects",
-                            id
-                        ));
+                        errors.push(format!("Workflow {} tasks must be single-key objects", id));
                         continue;
                     };
                     if map.len() != 1 {
@@ -393,6 +387,7 @@ impl PluginExtensionService {
             }
         }
 
+        validate_delivery_contract(manifest, &mut errors);
         errors.sort();
         errors.dedup();
         errors
@@ -791,17 +786,13 @@ impl PluginExtensionService {
                         (
                             "inactive".into(),
                             "Python 3.10+ missing — bundled scripts unavailable.".into(),
-                            Some(
-                                "Install Python 3 (python.org or `brew install python`).".into(),
-                            ),
+                            Some("Install Python 3 (python.org or `brew install python`).".into()),
                         )
                     } else {
                         (
                             "needs_setup".into(),
                             "Python 3.10+ required to run bundled scripts.".into(),
-                            Some(
-                                "Install Python 3 (python.org or `brew install python`).".into(),
-                            ),
+                            Some("Install Python 3 (python.org or `brew install python`).".into()),
                         )
                     }
                 }
@@ -1161,6 +1152,81 @@ impl PluginExtensionService {
     }
 }
 
+fn validate_delivery_contract(manifest: &Value, errors: &mut Vec<String>) {
+    let Some(value) = manifest
+        .get("deliveryContract")
+        .or_else(|| manifest.get("deliverableContract"))
+    else {
+        return;
+    };
+    let Some(contract) = value.as_object() else {
+        errors.push("deliveryContract must be a JSON object".into());
+        return;
+    };
+    let clauses = std::iter::once(contract).chain(
+        contract
+            .get("rules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object),
+    );
+    if contract.get("rules").is_some_and(|rules| !rules.is_array()) {
+        errors.push("deliveryContract.rules must be a JSON array".into());
+    } else if contract
+        .get("rules")
+        .and_then(Value::as_array)
+        .is_some_and(|rules| rules.iter().any(|rule| !rule.is_object()))
+    {
+        errors.push("deliveryContract.rules entries must be JSON objects".into());
+    }
+    for clause in clauses {
+        for key in ["whenAny", "whenAll", "requiredFormats"] {
+            if let Some(value) = clause.get(key) {
+                let valid = value.as_str().is_some()
+                    || value.as_array().is_some_and(|items| {
+                        items
+                            .iter()
+                            .all(|item| item.as_str().is_some_and(|text| !text.trim().is_empty()))
+                    });
+                if !valid {
+                    errors.push(format!("deliveryContract.{key} must contain strings"));
+                }
+            }
+        }
+        for key in [
+            "requireAction",
+            "requiresWorkspaceChange",
+            "requireDesignIr",
+        ] {
+            if clause.get(key).is_some_and(|value| !value.is_boolean()) {
+                errors.push(format!("deliveryContract.{key} must be a boolean"));
+            }
+        }
+        if let Some(groups) = clause.get("requiredAnyOf") {
+            let valid = groups.as_array().is_some_and(|groups| {
+                groups.iter().all(|group| {
+                    let formats = group
+                        .as_object()
+                        .and_then(|object| object.get("formats"))
+                        .unwrap_or(group);
+                    formats.as_array().is_some_and(|formats| {
+                        !formats.is_empty()
+                            && formats.iter().all(|format| {
+                                format.as_str().is_some_and(|text| !text.trim().is_empty())
+                            })
+                    })
+                })
+            });
+            if !valid {
+                errors.push(
+                    "deliveryContract.requiredAnyOf must contain non-empty format groups".into(),
+                );
+            }
+        }
+    }
+}
+
 fn integration_state_from_mcp(
     status: &crate::models::plugin::PluginMcpStatus,
     auth_type: &str,
@@ -1377,8 +1443,7 @@ fn shared_runtime_resource_status(
         notes.to_string()
     };
     let settings_hint = Some(
-        "Installez ou mettez à jour le runtime dans Réglages → Données locales → Runtimes."
-            .into(),
+        "Installez ou mettez à jour le runtime dans Réglages → Données locales → Runtimes.".into(),
     );
     match status.as_deref() {
         Some("installed") => ("ready".into(), detail, None),
@@ -1469,6 +1534,35 @@ mod tests {
             }]
         });
         assert!(PluginExtensionService::validate_schema(&manifest).is_empty());
+    }
+
+    #[test]
+    fn validates_delivery_contract_schema() {
+        let valid = serde_json::json!({
+            "deliveryContract": {
+                "rules": [{
+                    "whenAny": ["diagramme"],
+                    "requireAction": true,
+                    "requiredFormats": ["svg", "png"],
+                    "requiredAnyOf": [{"label":"source", "formats":["d2", "mmd"]}]
+                }]
+            }
+        });
+        assert!(PluginExtensionService::validate_schema(&valid).is_empty());
+
+        let invalid = serde_json::json!({
+            "deliveryContract": {
+                "rules": "always",
+                "requiredFormats": ["pdf", 42],
+                "requiresWorkspaceChange": "yes"
+            }
+        });
+        let errors = PluginExtensionService::validate_schema(&invalid);
+        assert!(errors.iter().any(|error| error.contains("rules")));
+        assert!(errors.iter().any(|error| error.contains("requiredFormats")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("requiresWorkspaceChange")));
     }
 
     #[test]

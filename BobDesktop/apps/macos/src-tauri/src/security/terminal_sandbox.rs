@@ -24,25 +24,10 @@ pub enum SandboxLimitKind {
     HomeStorage,
     PrivateNetwork,
     FileAccess,
+    #[cfg(test)]
     ComputerUse,
     /// Plugin depends on an external/host runtime that sandbox cannot run or install.
     ExternalRuntime,
-}
-
-impl SandboxLimitKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WallClock => "wall_clock",
-            Self::Cpu => "cpu",
-            Self::Memory => "memory",
-            Self::FileSize => "file_size",
-            Self::HomeStorage => "home_storage",
-            Self::PrivateNetwork => "private_network",
-            Self::FileAccess => "file_access",
-            Self::ComputerUse => "computer_use",
-            Self::ExternalRuntime => "external_runtime",
-        }
-    }
 }
 
 /// User-facing message when a sandboxed run hits a hard limit.
@@ -76,6 +61,7 @@ pub fn sandbox_limit_message(kind: SandboxLimitKind) -> String {
             "Cette action est bloquée par les limitations de la sandbox Bob Work : accès limité aux dossiers explicitement connectés via Bob Work."
                 .into()
         }
+        #[cfg(test)]
         SandboxLimitKind::ComputerUse => {
             "Cette action est bloquée par les limitations de la sandbox Bob Work : Computer Use (contrôle bureau) est indisponible en sandbox."
                 .into()
@@ -94,45 +80,78 @@ pub struct TerminalSandbox {
     profile: String,
 }
 
+pub(crate) fn validate_workspace(workspace: &Path) -> AppResult<PathBuf> {
+    let workspace = workspace.canonicalize()?;
+    let real_home = dirs::home_dir().and_then(|p| p.canonicalize().ok());
+    let system_root = [
+        "/private",
+        "/private/tmp",
+        "/private/var",
+        "/usr",
+        "/usr/local",
+        "/opt",
+        "/opt/homebrew",
+        "/System",
+        "/Library",
+        "/Applications",
+        "/Volumes",
+        "/Users",
+    ]
+    .iter()
+    .any(|root| workspace == Path::new(root));
+    if system_root
+        || !workspace.is_dir()
+        || workspace.parent().is_none()
+        || real_home
+        .as_ref()
+        .is_some_and(|home| home.starts_with(&workspace))
+    {
+        return Err(AppError::Security("La sandbox exige un dossier de travail dédié, pas le dossier personnel ou un de ses parents.".into()));
+    }
+    #[cfg(unix)]
+    reject_hard_links(&workspace)?;
+    Ok(workspace)
+}
+
 impl TerminalSandbox {
     pub fn home(&self) -> &Path {
         &self.home
     }
 
-    pub fn workspace(&self) -> &Path {
-        &self.workspace
-    }
-
-    /// Approximate recursive size of the private sandbox HOME (for quota checks).
-    pub fn home_usage_bytes(&self) -> u64 {
-        directory_size_bytes(&self.home)
-    }
-
-    pub fn home_quota_exceeded(&self) -> bool {
-        self.home_usage_bytes() > SANDBOX_HOME_BYTES
-    }
-}
-
-fn directory_size_bytes(root: &Path) -> u64 {
-    fn walk(path: &Path, total: &mut u64) {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(&path, total);
-            } else {
-                *total = total.saturating_add(meta.len());
-            }
+    /// Keep native credential refresh/locks in the one IBM-owned store. Never
+    /// fork refreshable SSO credentials into a temporary, independent copy.
+    /// A read-only probe must succeed before a conversation gets write access.
+    pub fn share_ibm_native_auth(&mut self, source_home: &Path, writable: bool) -> AppResult<()> {
+        let source = source_home.join(".bob/settings").canonicalize()?;
+        let target = self.home.join(".bob/settings");
+        std::fs::create_dir_all(target.parent().unwrap())?;
+        if target.symlink_metadata().is_ok() {
+            return Err(AppError::Security(
+                "Le dossier natif de connexion est déjà occupé.".into(),
+            ));
         }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, &target)?;
+        #[cfg(not(unix))]
+        return Err(AppError::Security(
+            "Stockage IBM partagé non pris en charge sur ce système.".into(),
+        ));
+        self.profile.push_str(&format!(
+            "(allow file-read* (subpath {}))\n",
+            quoted(&source)?
+        ));
+        // The old plaintext file can survive native migration. Model tools and
+        // this already-initialized client must never read or replace it.
+        self.profile.push_str(&format!(
+            "(deny file-read* file-write* (literal {}))\n",
+            quoted(&source.join("auth-secrets.json"))?
+        ));
+        if writable {
+            self.profile.push_str(&format!("(allow file-write* (require-all (subpath {}) (regex #\".*/(kr_secrets[.]enc|secrets[.]enc|secrets[.]sync)([.][^/]+)*$\")))\n",quoted(&source)?));
+        }
+        allow_lookup_chain(&mut self.profile, &source)?;
+        Ok(())
     }
-    let mut total = 0u64;
-    walk(root, &mut total);
-    total
 }
 
 fn quoted(path: &Path) -> AppResult<String> {
@@ -233,7 +252,7 @@ fn apply_sandbox_resource_limits() {
 }
 
 #[cfg(unix)]
-fn raise_nofile_limit_for_child(cmd: &mut tokio::process::Command) {
+pub(crate) fn raise_nofile_limit_for_child(cmd: &mut tokio::process::Command) {
     unsafe {
         cmd.pre_exec(|| {
             apply_sandbox_resource_limits();
@@ -243,7 +262,7 @@ fn raise_nofile_limit_for_child(cmd: &mut tokio::process::Command) {
 }
 
 #[cfg(not(unix))]
-fn raise_nofile_limit_for_child(_cmd: &mut tokio::process::Command) {}
+pub(crate) fn raise_nofile_limit_for_child(_cmd: &mut tokio::process::Command) {}
 
 /// Seatbelt may read the Bob package (`…/bobshell` or `…/bobshell/dist`),
 /// never the parent `node_modules` tree. Watching that tree is what triggers
@@ -387,6 +406,7 @@ exec "$real" "$@"
 }
 
 impl TerminalSandbox {
+    #[cfg(test)]
     pub fn new(workspace: &Path, executable: &Path) -> AppResult<Self> {
         Self::with_extra_reads(workspace, executable, &[])
     }
@@ -413,37 +433,10 @@ impl TerminalSandbox {
         if !cfg!(target_os = "macos") || !Path::new("/usr/bin/sandbox-exec").is_file() {
             return Err(AppError::Security("Isolation système indisponible : session arrêtée sans accès direct. Utilisez une machine compatible avec la sandbox.".into()));
         }
-        let workspace = workspace.canonicalize()?;
+        let workspace = validate_workspace(workspace)?;
         let real_home = dirs::home_dir().and_then(|p| p.canonicalize().ok());
-        let system_root = [
-            "/private",
-            "/private/tmp",
-            "/private/var",
-            "/usr",
-            "/usr/local",
-            "/opt",
-            "/opt/homebrew",
-            "/System",
-            "/Library",
-            "/Applications",
-            "/Volumes",
-            "/Users",
-        ]
-        .iter()
-        .any(|root| workspace == Path::new(root));
-        if system_root
-            || !workspace.is_dir()
-            || workspace.parent().is_none()
-            || real_home
-                .as_ref()
-                .is_some_and(|home| home.starts_with(&workspace))
-        {
-            return Err(AppError::Security("La sandbox exige un dossier de travail dédié, pas le dossier personnel ou un de ses parents.".into()));
-        }
         let requested = executable.to_path_buf();
         let executable = executable.canonicalize()?;
-        #[cfg(unix)]
-        reject_hard_links(&workspace)?;
         let state = tempfile::Builder::new().prefix("bob-isolated-").tempdir()?;
         let home = state.path().canonicalize()?;
         std::fs::create_dir(home.join("tmp"))?;
@@ -502,6 +495,14 @@ impl TerminalSandbox {
             "(allow file-read* (subpath {}))\n",
             quoted(runtime)?
         ));
+        if let Some(installation) = crate::services::bob_installation::BobInstallationManager::new()
+            .ok().and_then(|manager| manager.runtime_root(&executable))
+        {
+            // @ibm/bob 2.2 has optional native/Office packages. A managed
+            // installation contains only Bob's own dependency tree.
+            profile.push_str(&format!("(allow file-read* (subpath {}))\n", quoted(&installation)?));
+            allow_lookup_chain(&mut profile, &installation)?;
+        }
         if requested != executable {
             profile.push_str(&format!(
                 "(allow file-read* (literal {}))\n",
@@ -616,6 +617,11 @@ impl TerminalSandbox {
             Path::new("/private/var/select/sh"),
         ] {
             allow_lookup_chain(&mut profile, path)?;
+        }
+        if let Some(home)=&real_home {
+            let legacy=home.join(".bob/settings/auth-secrets.json");
+            let legacy=legacy.canonicalize().unwrap_or(legacy);
+            profile.push_str(&format!("(deny file-read* file-write* (literal {}))\n",quoted(&legacy)?));
         }
         Ok(Self {
             _state: state,
@@ -988,7 +994,10 @@ mod tests {
         let sandbox = TerminalSandbox::new(&workspace, Path::new("/bin/sh")).unwrap();
         let result = sandbox
             .command("/bin/sh")
-            .args(["-c", "cat /etc/passwd 2>/dev/null || cat /private/etc/passwd"])
+            .args([
+                "-c",
+                "cat /etc/passwd 2>/dev/null || cat /private/etc/passwd",
+            ])
             .output()
             .await
             .unwrap();
@@ -1056,10 +1065,7 @@ mod tests {
             if !dir.is_dir() {
                 continue;
             }
-            let canary = dir.join(format!(
-                ".bob-sandbox-write-probe-{}",
-                std::process::id()
-            ));
+            let canary = dir.join(format!(".bob-sandbox-write-probe-{}", std::process::id()));
             let _ = std::fs::remove_file(&canary);
             let result = sandbox
                 .command("/bin/sh")
@@ -1141,7 +1147,14 @@ mod tests {
         let sandbox = TerminalSandbox::new(&workspace, Path::new("/bin/sh")).unwrap();
         let result = sandbox
             .command("/bin/sh")
-            .args(["-c", &format!("test -d '{}' && ls '{}'", skills.display(), skills.display())])
+            .args([
+                "-c",
+                &format!(
+                    "test -d '{}' && ls '{}'",
+                    skills.display(),
+                    skills.display()
+                ),
+            ])
             .output()
             .await
             .unwrap();
@@ -1245,12 +1258,24 @@ mod tests {
             .output()
             .await
             .unwrap();
-        assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
         assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "hello");
-        assert_eq!(std::fs::read_to_string(workspace.join("note.txt")).unwrap().trim(), "hello");
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("note.txt"))
+                .unwrap()
+                .trim(),
+            "hello"
+        );
 
         // Blocked: host Desktop (if present) — sandbox limitation.
-        if let Some(desktop) = dirs::home_dir().map(|h| h.join("Desktop")).filter(|p| p.is_dir()) {
+        if let Some(desktop) = dirs::home_dir()
+            .map(|h| h.join("Desktop"))
+            .filter(|p| p.is_dir())
+        {
             let blocked = sandbox
                 .command("/bin/sh")
                 .args(["-c", &format!("ls '{}'", desktop.display())])
@@ -1263,7 +1288,10 @@ mod tests {
         // Blocked: private network via PATH wrapper — explicit sandbox message.
         let lan = sandbox
             .command("/bin/sh")
-            .args(["-c", "curl -sS --connect-timeout 2 http://192.168.1.1/ || true"])
+            .args([
+                "-c",
+                "curl -sS --connect-timeout 2 http://192.168.1.1/ || true",
+            ])
             .output()
             .await
             .unwrap();
@@ -1295,4 +1323,23 @@ mod tests {
             "{external}"
         );
     }
+    #[tokio::test]
+    #[ignore = "Diagnostic with the official Bob 2.2 sandbox runtime; requires BOB_WORK_NATIVE_PROBE_MODULE and BOB_WORK_NATIVE_PROBE_NODE."]
+    async fn native_bob_22_compatibility_probe() {
+        let module = std::env::var("BOB_WORK_NATIVE_PROBE_MODULE").unwrap();
+        let node = std::env::var("BOB_WORK_NATIVE_PROBE_NODE").unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let module_path = workspace.path().join("native-probe.mjs");
+        std::fs::copy(module, &module_path).unwrap();
+        for strict in [false,true] {
+            let sandbox = TerminalSandbox::new(workspace.path(), Path::new(&node)).unwrap();
+            for command in ["printf NATIVE_OK", "/usr/bin/curl -I -sS --max-time 5 https://example.com"] {
+                let output = sandbox.command(&node).arg(&module_path)
+                    .env("BOB_WORK_NATIVE_PROBE",serde_json::json!({"strict":strict,"domains":["example.com"],"command":command,"workspace":workspace.path()}).to_string())
+                    .output().await.unwrap();
+                println!("{}",serde_json::json!({"strict":strict,"command":command,"status":output.status.code(),"stdout":String::from_utf8_lossy(&output.stdout),"stderr":String::from_utf8_lossy(&output.stderr)}));
+            }
+        }
+    }
+
 }

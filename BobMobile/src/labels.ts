@@ -15,6 +15,7 @@ export function modeLabel(mode: string | null | undefined, t: Translate): string
   if (!mode || mode === 'agent' || mode === 'general_work') return t('modeAgent')
   if (mode === 'plan' || mode === 'planning') return t('modePlan')
   if (mode === 'ask' || mode === 'quick_chat') return t('modeAsk')
+  if (mode === 'orchestrator') return 'Orchestrator'
   return mode
 }
 

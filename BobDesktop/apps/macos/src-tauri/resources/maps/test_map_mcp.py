@@ -2,6 +2,9 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+import subprocess
+import sys
+import json
 from unittest.mock import patch
 
 MODULE_PATH = pathlib.Path(__file__).with_name("map_mcp.py")
@@ -57,6 +60,27 @@ class MapMcpTests(unittest.TestCase):
             result = map_mcp.call("map_search_poi", {"query": "cafés", "near": {"lat": 48.85, "lon": 2.35}, "limit": 5})
         self.assertEqual(len(result["markers"]), 2)
         self.assertTrue(all(marker["kind"] == "place" for marker in result["markers"]))
+
+    def test_app_discovery_and_resource_have_embedded_renderer(self):
+        requests=[{"jsonrpc":"2.0","id":1,"method":"initialize"},
+            {"jsonrpc":"2.0","method":"notifications/initialized"},
+            {"jsonrpc":"2.0","id":2,"method":"tools/list"},
+            {"jsonrpc":"2.0","id":3,"method":"resources/list"},
+            {"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":map_mcp.UI_URI}},
+            {"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"file:///etc/passwd"}}]
+        process=subprocess.run([sys.executable,str(MODULE_PATH)],input="\n".join(map(json.dumps,requests))+"\n",text=True,capture_output=True,check=True,timeout=10)
+        replies={r["id"]:r for r in map(json.loads,process.stdout.splitlines())}
+        for tool in replies[2]["result"]["tools"]:
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertEqual(tool["_meta"]["ui"]["resourceUri"],map_mcp.UI_URI)
+        resource=replies[4]["result"]["contents"][0]
+        self.assertEqual(resource["uri"],map_mcp.UI_URI)
+        self.assertEqual(resource["mimeType"],"text/html;profile=mcp-app")
+        self.assertNotIn("/*LEAFLET_JS*/",resource["text"])
+        self.assertIn("L.map(",resource["text"])
+        self.assertIn("ui/update-model-context",resource["text"])
+        self.assertIn("error",replies[5])
+        self.assertEqual(resource["_meta"]["ui"]["csp"]["resourceDomains"],["https://tile.openstreetmap.org"])
 
 
 if __name__ == "__main__":

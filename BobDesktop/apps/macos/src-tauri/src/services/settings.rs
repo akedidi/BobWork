@@ -29,6 +29,27 @@ impl SettingsService {
         }
 
         let get_val = |key: &str| -> Option<&String> { map.get(key) };
+        let ica_endpoint_kind = get_val("ica_endpoint_kind")
+            .and_then(|v| serde_json::from_str(v).ok())
+            .or_else(|| get_val("ica_endpoint_kind").cloned())
+            .map(|value: String| crate::services::ica::normalize_endpoint_kind(&value))
+            .unwrap_or_else(|| {
+                get_val("ica_api_url")
+                    .and_then(|value| serde_json::from_str::<String>(value).ok())
+                    .map(|url| crate::services::ica::infer_endpoint_kind(&url))
+                    .unwrap_or_else(|| "ica".into())
+            });
+        let ica_api_url = get_val("ica_api_url")
+            .and_then(|v| serde_json::from_str(v).ok())
+            .or_else(|| get_val("ica_api_url").cloned())
+            .map(|value: String| {
+                if ica_endpoint_kind == "custom" && value.trim().is_empty() {
+                    String::new()
+                } else {
+                    crate::services::ica::normalize_base_url(&value)
+                }
+            })
+            .unwrap_or_else(|| crate::services::ica::DEFAULT_ICA_API_URL.to_string());
 
         Ok(AppSettings {
             theme: get_val("theme")
@@ -117,6 +138,10 @@ impl SettingsService {
             sandbox_mode: get_val("sandbox_mode")
                 .map(|v| v.as_str() == "true")
                 .unwrap_or(false),
+            bob_sandbox_engine: get_val("bob_sandbox_engine")
+                .cloned()
+                .filter(|value| value == "native" || value == "macos")
+                .unwrap_or_else(|| "macos".into()),
             cross_conversation_context: get_val("cross_conversation_context")
                 .map(|v| v.as_str() == "true")
                 .unwrap_or(false),
@@ -142,6 +167,22 @@ impl SettingsService {
                 .and_then(|v| v.parse().ok())
                 .filter(|value: &f64| value.is_finite() && *value > 0.0 && *value < 1.0)
                 .unwrap_or(crate::services::bob_context::DEFAULT_AUTO_CONDENSE_THRESHOLD),
+            context_hot_budget_tokens: get_val("context_hot_budget_tokens")
+                .and_then(|v| v.parse().ok())
+                .filter(|value: &u64| *value > 0)
+                .unwrap_or(crate::services::context_builder::DEFAULT_HOT_BUDGET_TOKENS),
+            context_memory_budget_tokens: get_val("context_memory_budget_tokens")
+                .and_then(|v| v.parse().ok())
+                .filter(|value: &u64| *value > 0)
+                .unwrap_or(crate::services::context_builder::DEFAULT_MEMORY_BUDGET_TOKENS),
+            context_agent_state_budget_tokens: get_val("context_agent_state_budget_tokens")
+                .and_then(|v| v.parse().ok())
+                .filter(|value: &u64| *value > 0)
+                .unwrap_or(crate::services::context_builder::DEFAULT_AGENT_STATE_BUDGET_TOKENS),
+            context_reserve_completion_tokens: get_val("context_reserve_completion_tokens")
+                .and_then(|v| v.parse().ok())
+                .filter(|value: &u64| *value > 0)
+                .unwrap_or(crate::services::context_builder::DEFAULT_RESERVE_COMPLETION_TOKENS),
             location_enabled: get_val("location_enabled")
                 .map(|v| v.as_str() == "true")
                 .unwrap_or(false),
@@ -151,7 +192,51 @@ impl SettingsService {
                 .and_then(|v| serde_json::from_str(v).ok()),
             current_location_updated_at: get_val("current_location_updated_at")
                 .and_then(|v| serde_json::from_str(v).ok()),
+            agent_provider: get_val("agent_provider")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .or_else(|| get_val("agent_provider").cloned())
+                .map(|value: String| {
+                    if crate::services::ica::is_ica_provider(&value) {
+                        "ica".into()
+                    } else {
+                        "bob".into()
+                    }
+                })
+                .unwrap_or_else(|| "bob".to_string()),
+            ica_api_url,
+            ica_endpoint_kind,
+            ica_profiles: get_val("ica_profiles")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .unwrap_or_default(),
+            ica_default_model: get_val("ica_default_model")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .or_else(|| get_val("ica_default_model").cloned())
+                .unwrap_or_default(),
+            ica_reasoning_effort: get_val("ica_reasoning_effort")
+                .and_then(|v| serde_json::from_str::<String>(v).ok())
+                .or_else(|| get_val("ica_reasoning_effort").cloned())
+                .map(|value| crate::services::ica::normalize_reasoning_effort(&value).to_string())
+                .unwrap_or_else(|| crate::services::ica::DEFAULT_ICA_REASONING_EFFORT.to_string()),
+            ica_known_models: get_val("ica_known_models")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .unwrap_or_default(),
+            ica_verified_url: get_val("ica_verified_url")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .or_else(|| get_val("ica_verified_url").cloned())
+                .unwrap_or_default(),
         })
+    }
+
+    pub fn get_raw(&self, db: &Database, key: &str) -> AppResult<Option<String>> {
+        let conn = db.conn.lock().unwrap();
+        let value = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .ok();
+        Ok(value)
     }
 
     pub fn update_key(&self, db: &Database, key: &str, value: &str) -> AppResult<()> {
@@ -227,6 +312,7 @@ impl SettingsService {
                 settings.chrome_control_enabled.to_string(),
             ),
             ("sandbox_mode", settings.sandbox_mode.to_string()),
+            ("bob_sandbox_engine", if settings.bob_sandbox_engine == "native" { "native".into() } else { "macos".into() }),
             (
                 "cross_conversation_context",
                 settings.cross_conversation_context.to_string(),
@@ -259,6 +345,22 @@ impl SettingsService {
                 "auto_condense_threshold",
                 settings.auto_condense_threshold.to_string(),
             ),
+            (
+                "context_hot_budget_tokens",
+                settings.context_hot_budget_tokens.to_string(),
+            ),
+            (
+                "context_memory_budget_tokens",
+                settings.context_memory_budget_tokens.to_string(),
+            ),
+            (
+                "context_agent_state_budget_tokens",
+                settings.context_agent_state_budget_tokens.to_string(),
+            ),
+            (
+                "context_reserve_completion_tokens",
+                settings.context_reserve_completion_tokens.to_string(),
+            ),
             ("location_enabled", settings.location_enabled.to_string()),
             (
                 "current_latitude",
@@ -271,6 +373,51 @@ impl SettingsService {
             (
                 "current_location_updated_at",
                 serde_json::to_string(&settings.current_location_updated_at).unwrap(),
+            ),
+            (
+                "agent_provider",
+                serde_json::to_string(&settings.agent_provider).unwrap(),
+            ),
+            (
+                "ica_api_url",
+                serde_json::to_string(&if settings.ica_endpoint_kind == "custom"
+                    && settings.ica_api_url.trim().is_empty()
+                {
+                    String::new()
+                } else {
+                    crate::services::ica::normalize_base_url(&settings.ica_api_url)
+                })
+                .unwrap(),
+            ),
+            (
+                "ica_endpoint_kind",
+                serde_json::to_string(&crate::services::ica::normalize_endpoint_kind(
+                    &settings.ica_endpoint_kind,
+                ))
+                .unwrap(),
+            ),
+            (
+                "ica_profiles",
+                serde_json::to_string(&settings.ica_profiles).unwrap(),
+            ),
+            (
+                "ica_default_model",
+                serde_json::to_string(&settings.ica_default_model).unwrap(),
+            ),
+            (
+                "ica_reasoning_effort",
+                serde_json::to_string(&crate::services::ica::normalize_reasoning_effort(
+                    &settings.ica_reasoning_effort,
+                ))
+                .unwrap(),
+            ),
+            (
+                "ica_known_models",
+                serde_json::to_string(&settings.ica_known_models).unwrap(),
+            ),
+            (
+                "ica_verified_url",
+                serde_json::to_string(&settings.ica_verified_url.trim()).unwrap(),
             ),
         ];
 

@@ -195,7 +195,10 @@ mod tests {
 
     #[test]
     fn attached_prompt_text_is_detached_from_plugin_mention() {
-        let known = vec!["builtin-word".to_string(), "bob-work-cto-invest".to_string()];
+        let known = vec![
+            "builtin-word".to_string(),
+            "bob-work-cto-invest".to_string(),
+        ];
         assert_eq!(
             normalize_plugin_mentions("@plugin:builtin-wordAnalyse ce DOCX", &known),
             "@plugin:builtin-word Analyse ce DOCX"

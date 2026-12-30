@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { FolderOpen } from 'lucide-react';
 import { save as chooseSavePath } from '@tauri-apps/plugin-dialog';
 import { open as openUrl } from '@tauri-apps/plugin-shell';
-import { exportPluginZip, getPluginExtensionStatus, getPluginMcpStatus, getPluginResourceStatus, getSkills, testPluginMcp } from '../../lib/ipc';
+import { exportPluginZip, getPluginExtensionStatus, getPluginMcpStatus, getPluginPackagePath, getPluginResourceStatus, getPluginSkills, getSkills, openPreviewResource, testPluginMcp } from '../../lib/ipc';
 import { errorMessage } from '../../lib/errorMessage';
 import { useAppStore } from '../../stores/appStore';
-import type { Plugin, PluginCategory, PluginExtensionStatus, PluginMcpStatus, PluginMcpTestResult, PluginResourceStatus, PluginScheduleTemplate, WorkspaceSkill } from '@bob-work/shared-types';
-import { metadataOf, isEnabled, isProtectedBuiltin, pluginKindLabel, permissionLabel, friendlyCapabilities, pluginSkillsOf, pluginWorkflowsOf, catalogSlugForPluginSkill, PluginMetadata } from '../../lib/pluginUtils';
+import type { Plugin, PluginCategory, PluginExtensionStatus, PluginMcpStatus, PluginMcpTestResult, PluginResourceStatus, PluginScheduleTemplate, PluginSkillText, WorkspaceSkill } from '@bob-work/shared-types';
+import { metadataOf, isEnabled, isProtectedBuiltin, pluginKindLabel, permissionLabel, friendlyCapabilities, pluginAgentsOf, pluginSkillsOf, pluginWorkflowsOf, catalogSlugForPluginSkill, PluginMetadata, PluginSkillRef } from '../../lib/pluginUtils';
 import { localizePluginResourceMessage, localizePluginResourceSetupHint } from '../../lib/pluginResourceMessages';
 import { useAppDialog } from '../AppDialog';
 import { LoadErrorBanner } from '../LoadErrorBanner';
@@ -45,47 +46,60 @@ export default function PluginDetail({ plugin, mcpRevision, toggling, onClose, o
       const destination = await chooseSavePath({
         defaultPath: `${slug}.zip`,
         filters: [{ name: 'ZIP', extensions: ['zip'] }],
-        title: `Exporter « ${plugin.name} »`,
+        title: t('plugins.exportTitle', { name: plugin.name }),
       })
       if (!destination) return
       await exportPluginZip(plugin.id, destination)
-      onStatus(`${plugin.name} a été exporté.`)
+      onStatus(t('plugins.exported', { name: plugin.name }))
     } catch (error) {
       onStatus(errorMessage(error))
     }
   }
 
-  return <aside className="skill-detail-panel" aria-label={`Détails du plugin ${plugin.name}`}>
+  const openPackageFolder = async () => {
+    try {
+      const path = await getPluginPackagePath(plugin.id)
+      await openPreviewResource(path)
+    } catch (error) {
+      onStatus(errorMessage(error, t('plugins.openFolderFailed')))
+    }
+  }
+
+  return <aside className="skill-detail-panel" aria-label={t('plugins.detailAria', { name: plugin.name })}>
     <div className="skill-panel-heading">
-      <div className="skill-detail-title"><PluginIcon icon={resolvePluginIcon(plugin)} size="md" className="skill-row-icon" /><div><h2>{plugin.name}</h2><small>{pluginKindLabel(plugin)} · Version {plugin.version}</small></div></div>
-      <button className="icon-btn" aria-label="Fermer les détails" onClick={onClose}>×</button>
+      <div className="skill-detail-title"><PluginIcon icon={resolvePluginIcon(plugin)} size="md" className="skill-row-icon" /><div><h2>{plugin.name}</h2><small>{pluginKindLabel(plugin)} · {t('plugins.versionCurrent', { version: plugin.version })}</small></div></div>
+      <div className="skill-panel-heading-actions">
+        <button className="icon-btn" title={t('plugins.openFolder')} aria-label={t('plugins.openFolder')} onClick={() => void openPackageFolder()}><FolderOpen size={16} aria-hidden="true" /></button>
+        <button className="icon-btn" aria-label={t('plugins.closeDetails')} onClick={onClose}>×</button>
+      </div>
     </div>
     <div className="skill-detail-status">
-      <div><strong>{enabled ? 'Activé' : 'Désactivé'}</strong><small>{enabled ? 'Bob peut utiliser ce plugin.' : 'Bob n’utilisera pas ce plugin.'}</small></div>
-      <label className="skill-switch"><input type="checkbox" checked={enabled} disabled={toggling} aria-label={`${enabled ? 'Désactiver' : 'Activer'} le plugin ${plugin.name}`} onChange={event => onToggle(event.target.checked)} /><span aria-hidden="true" /></label>
+      <div><strong>{enabled ? t('plugins.enabled') : t('plugins.disabled')}</strong><small>{enabled ? t('plugins.enabledHint') : t('plugins.disabledHint')}</small></div>
+      <label className="skill-switch"><input type="checkbox" checked={enabled} disabled={toggling} aria-label={t('plugins.togglePlugin', { action: enabled ? t('common.disable') : t('common.enable'), name: plugin.name })} onChange={event => onToggle(event.target.checked)} /><span aria-hidden="true" /></label>
     </div>
     <div className="skill-panel-actions">
       {!protectedBuiltin && <>
-        {!manifest.agentic && <button type="button" className="secondary-btn" onClick={onEdit}>Modifier</button>}
+        {!manifest.agentic && <button type="button" className="secondary-btn" onClick={onEdit}>{t('plugins.edit')}</button>}
         {manifest.agentic && (
           <button
             type="button"
             className="secondary-btn"
             onClick={() => {
-              const brief = `Mets à jour le plugin agentique « ${plugin.name} » (id ${plugin.id}). Demande-moi les changements souhaités. Si l’utilisateur décrit des workflows (enchaînements métier), ajoute ou mets à jour le tableau \`workflows\` au format Open Workflow Specification (Serverless Workflow) 1.0 (\`document\` + \`do\`) même si le plugin n’en avait pas. Si un CLI, shell ou binaire open source est utile, choisis-le, télécharge une release épinglée et embarque-le toi-même (pas Homebrew, pas le wizard). Conserve ou corrige la description pour qu’elle reste fonctionnelle (bénéfice utilisateur, pas jargon MCP/CLI). Puis régénère/ajuste le bundle local et vérifie-le.`
+              const brief = t('plugins.evolveBrief', { name: plugin.name, id: plugin.id })
               useAppStore.getState().setBuilderSession({ kind: 'plugin_builder', brief, guided: false })
               navigate('/chat', { state: { mode: 'plugin_builder', initialPrompt: brief } })
             }}
           >
-            Faire évoluer avec Bob
+            {t('plugins.evolveWithBob')}
           </button>
         )}
-        <button type="button" className="secondary-btn" onClick={() => void exportZip()}>Exporter .zip</button>
-        <button type="button" className="secondary-btn plugin-delete-btn" onClick={onDelete}>Supprimer</button>
+        <button type="button" className="secondary-btn" onClick={() => void exportZip()}>{t('plugins.exportZip')}</button>
+        <button type="button" className="secondary-btn plugin-delete-btn" onClick={onDelete}>{t('common.delete')}</button>
       </>}
-      {protectedBuiltin && <p className="settings-note" style={{ margin: 0 }}>Plugin intégré : désactivation possible, suppression impossible.</p>}
+      {protectedBuiltin && <p className="settings-note" style={{ margin: 0 }}>{t('plugins.builtinNote')}</p>}
     </div>
-    <section className="skill-detail-section"><h3>Description</h3><p>{plugin.description || 'Aucune description.'}</p></section>
+    <section className="skill-detail-section"><h3>{t('plugins.description')}</h3><p>{plugin.description || t('plugins.noDescription')}</p></section>
+    <PluginAgentsSection manifest={manifest} />
     <PluginWorkflowsSection manifest={manifest} />
     {(plugin.createdAt || plugin.updatedAt || plugin.author) ? (
       <section className="skill-detail-section">
@@ -134,14 +148,40 @@ export default function PluginDetail({ plugin, mcpRevision, toggling, onClose, o
     {!isProtectedBuiltin(plugin) && (
       <PluginFileResourcesSection pluginId={plugin.id} revision={mcpRevision} onStatus={onStatus} />
     )}
-    <section className="skill-detail-section"><h3>Ce plugin peut faire</h3>{capabilities.length ? <ul className="plugin-friendly-list">{capabilities.map((value: any) => <li key={value}>{value}</li>)}</ul> : <p>Aider Bob à réaliser les demandes correspondant à sa description.</p>}</section>
+    <section className="skill-detail-section"><h3>{t('plugins.canDo')}</h3>{capabilities.length ? <ul className="plugin-friendly-list">{capabilities.map((value: any) => <li key={value}>{value}</li>)}</ul> : <p>{t('plugins.canDoFallback')}</p>}</section>
     {manifest.mcpServers && <PluginMcpSection key={`${plugin.id}-${plugin.installState}-${mcpRevision}`} plugin={plugin} onOpenIntegrations={onOpenIntegrations} />}
     {(Boolean(manifest.integrations?.length) || Boolean(manifest.browserExtensions?.length) || Boolean(manifest.hooks?.length) || Boolean(manifest.scheduledTaskTemplates?.length)) && <PluginExtensionsSection key={`extensions-${plugin.id}-${plugin.installState}-${mcpRevision}`} plugin={plugin} onOpenIntegrations={onOpenIntegrations} onUseSchedule={onUseSchedule} />}
-    <section className="skill-detail-section"><h3>Autorisations</h3>{permissions.length ? <ul className="plugin-friendly-list">{permissions.map((value: any) => <li key={value}>{value}</li>)}</ul> : <p>Aucune autorisation supplémentaire.</p>}</section>
+    <section className="skill-detail-section"><h3>{t('plugins.permissionsHeading')}</h3>{permissions.length ? <ul className="plugin-friendly-list">{permissions.map((value: any) => <li key={value}>{value}</li>)}</ul> : <p>{t('plugins.noExtraPermissions')}</p>}</section>
     <PluginCurrentVersionSection plugin={plugin} />
     <ManifestReadOnlySection plugin={plugin} />
-    {manifest.requiresIntegration && <section className="skill-detail-section"><h3>Connexion</h3><p>Ce plugin nécessite un compte ou un service connecté.</p><button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>Gérer les connexions</button></section>}
+    {manifest.requiresIntegration && <section className="skill-detail-section"><h3>{t('plugins.connectionHeading')}</h3><p>{t('plugins.connectionRequired')}</p><button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>{t('plugins.manageConnections')}</button></section>}
   </aside>
+}
+
+function PluginAgentsSection({ manifest }: { manifest: PluginMetadata }) {
+  const t = useT()
+  const members = pluginAgentsOf(manifest)
+  if (members.length === 0) return null
+  return (
+    <section className="skill-detail-section" aria-label={t('plugins.agentsAndTeams')}>
+      <h3>{t('plugins.agentsAndTeams')}</h3>
+      <p className="settings-note" style={{ marginTop: 0 }}>{t('plugins.agentsAndTeamsNote')}</p>
+      <div className="plugin-mcp-list">
+        {members.map(member => (
+          <div className="plugin-mcp-card" key={`${member.kind}:${member.id}`}>
+            <div className="plugin-mcp-heading">
+              <strong>{member.name}</strong>
+              <span className="plugin-mcp-state">{member.kind === 'agent' ? t('plugins.agentKind') : t('plugins.teamKind')}</span>
+            </div>
+            {member.description ? <p>{member.description}</p> : null}
+            {member.tools.length > 0 ? <small>{t('plugins.agentTools', { list: member.tools.join(', ') })}</small> : null}
+            {member.model ? <small style={{ display: 'block' }}>{t('plugins.agentPreferredModel', { model: member.model })}</small> : null}
+            {member.path ? <code>{member.path}</code> : null}
+          </div>
+        ))}
+      </div>
+    </section>
+  )
 }
 
 function PluginWorkflowsSection({ manifest }: { manifest: PluginMetadata }) {
@@ -234,20 +274,74 @@ function PluginBundledContentSection({ manifest }: { manifest: PluginMetadata })
   )
 }
 
+function mergePluginSkillRows(
+  declared: PluginSkillRef[],
+  texts: PluginSkillText[],
+): Array<PluginSkillRef & { content: string }> {
+  const remaining = new Map(texts.map(text => [text.name.toLocaleLowerCase(), text]))
+  const rows: Array<PluginSkillRef & { content: string }> = []
+  for (const skill of declared) {
+    const text = remaining.get(skill.name.toLocaleLowerCase())
+    if (text) remaining.delete(skill.name.toLocaleLowerCase())
+    rows.push({
+      ...skill,
+      displayName: skill.displayName || text?.displayName || skill.name,
+      description: skill.description || text?.description || '',
+      path: skill.path || text?.path,
+      content: text?.content?.trim() ?? '',
+    })
+  }
+  for (const text of remaining.values()) {
+    rows.push({
+      name: text.name,
+      displayName: text.displayName || text.name,
+      description: text.description,
+      path: text.path,
+      content: text.content.trim(),
+    })
+  }
+  return rows
+}
+
+function catalogSkillContent(
+  skillName: string,
+  catalog: WorkspaceSkill[] | null,
+  parentSlug?: string,
+): string {
+  if (!catalog) return ''
+  const match = catalogSlugForPluginSkill(skillName, catalog, parentSlug)
+  if (!match || match.kind !== 'skill') return ''
+  const needle = match.slug.toLocaleLowerCase()
+  for (const item of catalog) {
+    if (item.slug.toLocaleLowerCase() === needle) return item.content?.trim() || ''
+    const child = item.childSkills?.find(nested => nested.slug.toLocaleLowerCase() === needle)
+    if (child) return child.content?.trim() || ''
+  }
+  return ''
+}
+
 function PluginSkillsSection({ plugin, manifest }: { plugin: Plugin; manifest: PluginMetadata }) {
   const t = useT()
   const navigate = useNavigate()
-  const skills = pluginSkillsOf(manifest)
+  const declared = pluginSkillsOf(manifest)
   const [catalog, setCatalog] = useState<WorkspaceSkill[] | null>(null)
+  const [texts, setTexts] = useState<PluginSkillText[] | null>(null)
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   useEffect(() => {
-    if (skills.length === 0) return
     let active = true
+    setExpanded({})
+    setTexts(null)
+    setCatalog(null)
+    void getPluginSkills(plugin.id)
+      .then((items: PluginSkillText[]) => { if (active) setTexts(items) })
+      .catch(() => { if (active) setTexts([]) })
     void getSkills()
       .then((items: WorkspaceSkill[]) => { if (active) setCatalog(items) })
       .catch(() => { if (active) setCatalog([]) })
     return () => { active = false }
-  }, [plugin.id, skills.length])
+  }, [plugin.id])
 
+  const skills = mergePluginSkillRows(declared, texts ?? [])
   if (skills.length === 0) return null
 
   const parentSlug = manifest.slug?.trim() || undefined
@@ -260,6 +354,8 @@ function PluginSkillsSection({ plugin, manifest }: { plugin: Plugin; manifest: P
           const match = catalog ? catalogSlugForPluginSkill(skill.name, catalog, parentSlug) : null
           const bundled = match?.kind === 'plugin-skill'
             || Boolean(skill.path?.replace(/\\/g, '/').includes('/skills/') || skill.path?.startsWith('skills/'))
+          const content = skill.content || catalogSkillContent(skill.name, catalog, parentSlug)
+          const open = Boolean(expanded[skill.name])
           return (
             <div className="plugin-mcp-card" key={skill.name}>
               <div className="plugin-mcp-heading">
@@ -272,14 +368,33 @@ function PluginSkillsSection({ plugin, manifest }: { plugin: Plugin; manifest: P
                 ) : null}
               </div>
               {skill.description ? <p>{skill.description}</p> : null}
-              {match ? (
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={() => navigate('/skills', { state: { skillSlug: match.slug } })}
-                >
-                  {match.kind === 'skill' ? t('plugins.openInSkills') : t('plugins.openPluginSkill')}
-                </button>
+              {texts !== null || match ? (
+                <div className="plugin-skill-actions">
+                  {texts !== null ? (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      aria-expanded={open}
+                      onClick={() => setExpanded(current => ({ ...current, [skill.name]: !open }))}
+                    >
+                      {open ? t('plugins.hideSkillText') : t('plugins.showSkillText')}
+                    </button>
+                  ) : null}
+                  {match ? (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => navigate('/skills', { state: { skillSlug: match.slug } })}
+                    >
+                      {match.kind === 'skill' ? t('plugins.openInSkills') : t('plugins.openPluginSkill')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {open ? (
+                content
+                  ? <div className="skill-instructions"><pre>{content}</pre></div>
+                  : <p className="settings-note">{t('plugins.skillTextUnavailable')}</p>
               ) : null}
             </div>
           )
@@ -290,11 +405,12 @@ function PluginSkillsSection({ plugin, manifest }: { plugin: Plugin; manifest: P
 }
 
 function PluginCurrentVersionSection({ plugin }: { plugin: Plugin }) {
-  return <section className="skill-detail-section plugin-versions" aria-label="Version du plugin">
-    <h3>Version</h3>
+  const t = useT()
+  return <section className="skill-detail-section plugin-versions" aria-label={t('plugins.versionAria')}>
+    <h3>{t('plugins.versionHeading')}</h3>
     <div className="plugin-version-row">
-      <div><strong>Version {plugin.version}</strong><small>Version utilisée actuellement</small></div>
-      <span className="plugin-current-version">Actuelle</span>
+      <div><strong>{t('plugins.versionCurrent', { version: plugin.version })}</strong><small>{t('plugins.versionInUse')}</small></div>
+      <span className="plugin-current-version">{t('plugins.versionBadge')}</span>
     </div>
   </section>
 }
@@ -355,7 +471,7 @@ function localCollectPluginResources(manifest: PluginMetadata, description?: str
     for (const resource of declaredResources) {
       push(
         resource.kind || 'mcp',
-        resource.label || resource.provider || resource.kind || 'Ressource',
+        resource.label || resource.provider || resource.kind || 'Resource',
         Boolean(resource.optional),
         resource.notes,
       )
@@ -366,7 +482,7 @@ function localCollectPluginResources(manifest: PluginMetadata, description?: str
   for (const integration of manifest.integrations ?? []) {
     push(
       integration.authType === 'token' ? 'api-key' : 'oauth',
-      integration.displayName || integration.provider || 'Connexion',
+      integration.displayName || integration.provider || 'Connection',
       Boolean(integration.optional),
       integration.provider,
     )
@@ -393,13 +509,13 @@ function localCollectPluginResources(manifest: PluginMetadata, description?: str
   }
   const permissions = manifest.permissions ?? []
   if (permissions.some((item: any) => item.type === 'network.request')) {
-    push('web-search', 'Recherche / réseau web Bob', true)
+    push('web-search', 'Bob web search / network', true)
   }
   if (manifest.capabilities?.some((value: any) => value.includes('llm') || value.includes('brief') || value.includes('synthesize'))) {
-    push('bob-llm', 'LLM Bob (synthèse)', false)
+    push('bob-llm', 'Bob LLM (synthesis)', false)
   }
   if (description?.toLowerCase().includes('llm bob') || description?.toLowerCase().includes('synthèse')) {
-    push('bob-llm', 'LLM Bob', false)
+    push('bob-llm', 'Bob LLM', false)
   }
   return items
 }
@@ -534,6 +650,7 @@ function PluginResourcesSection({
 }
 
 function PluginExtensionsSection({ plugin, onOpenIntegrations, onUseSchedule }: { plugin: Plugin; onOpenIntegrations: (opts?: OpenIntegrationsOpts) => void; onUseSchedule: (template: PluginScheduleTemplate) => void }) {
+  const t = useT()
   const [status, setStatus] = useState<PluginExtensionStatus | null>(null)
   const [statusError, setStatusError] = useState<unknown>(null)
   useEffect(() => {
@@ -548,47 +665,54 @@ function PluginExtensionsSection({ plugin, onOpenIntegrations, onUseSchedule }: 
       })
     return () => { active = false }
   }, [plugin.id])
-  if (!status) return <section className="skill-detail-section"><p>Vérification des extensions du plugin…</p></section>
-  if (statusError) return <section className="skill-detail-section" role="alert"><p className="plugin-version-warning">{errorMessage(statusError, 'Impossible de charger les connexions du plugin.')}</p></section>
+  const integrationStateLabel = (state: string) => {
+    if (state === 'connected') return t('plugins.stateConnected')
+    if (state === 'configured') return t('plugins.stateConfigured')
+    if (state === 'failed') return t('plugins.stateFailed')
+    if (state === 'disabled') return t('plugins.stateDisabled')
+    return t('plugins.stateToConnect')
+  }
+  if (!status) return <section className="skill-detail-section"><p>{t('plugins.extensionsChecking')}</p></section>
+  if (statusError) return <section className="skill-detail-section" role="alert"><p className="plugin-version-warning">{errorMessage(statusError, t('plugins.extensionsLoadFailed'))}</p></section>
   return <>
-    {status.integrations.length > 0 && <section className="skill-detail-section" aria-label="Connexions du plugin">
-      <h3>Connexions</h3>
+    {status.integrations.length > 0 && <section className="skill-detail-section" aria-label={t('plugins.connectionsAria')}>
+      <h3>{t('plugins.connectionsHeading')}</h3>
       <p className="settings-note" style={{ marginTop: 0 }}>
-        Comptes à autoriser (OAuth / jeton) pour ce plugin — distinct des sources API publiques listées plus haut.
+        {t('plugins.connectionsNote')}
       </p>
       <div className="plugin-mcp-list">{status.integrations.map(integration => <div className="plugin-mcp-card" key={integration.provider}>
-        <div className="plugin-mcp-heading"><strong>{integration.name}</strong><span className={`plugin-mcp-state ${integration.state === 'connected' ? 'connected' : integration.state === 'failed' ? 'failed' : integration.state === 'configured' ? 'configured' : ''}`} title={integration.message}>{integration.state === 'connected' ? 'Connecté' : integration.state === 'configured' ? 'Configuré (compte à vérifier)' : integration.state === 'failed' ? 'Test échoué' : integration.state === 'disabled' ? 'Désactivé' : 'À connecter'}</span></div>
+        <div className="plugin-mcp-heading"><strong>{integration.name}</strong><span className={`plugin-mcp-state ${integration.state === 'connected' ? 'connected' : integration.state === 'failed' ? 'failed' : integration.state === 'configured' ? 'configured' : ''}`} title={integration.message}>{integrationStateLabel(integration.state)}</span></div>
         <p>{integration.message}</p>
-        {integration.scopes.length > 0 && <small>Accès demandé : {integration.scopes.join(', ')}</small>}
+        {integration.scopes.length > 0 && <small>{t('plugins.scopesRequested', { scopes: integration.scopes.join(', ') })}</small>}
         {integration.state !== 'connected' && (
           <button
             type="button"
             className="link-btn"
             onClick={() => onOpenIntegrations({ tab: 'integrations', highlight: integration.provider, provider: integration.provider })}
           >
-            Connecter
+            {t('plugins.connect')}
           </button>
         )}
       </div>)}</div>
-      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>Gérer les connexions</button>
+      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>{t('plugins.manageConnections')}</button>
     </section>}
-    {status.browserExtensions.length > 0 && <section className="skill-detail-section" aria-label="Capacités navigateur du plugin">
-      <h3>Navigateur</h3>
+    {status.browserExtensions.length > 0 && <section className="skill-detail-section" aria-label={t('plugins.browserAria')}>
+      <h3>{t('plugins.browserHeading')}</h3>
       <div className="plugin-mcp-list">{status.browserExtensions.map(extension => <div className="plugin-mcp-card" key={extension.id}>
-        <div className="plugin-mcp-heading"><strong>{extension.name}</strong><span className={`plugin-mcp-state ${extension.state === 'ready' ? 'connected' : ''}`}>{extension.state === 'ready' ? 'Prêt' : extension.state === 'disabled' ? 'Désactivé' : 'Outil requis'}</span></div>
+        <div className="plugin-mcp-heading"><strong>{extension.name}</strong><span className={`plugin-mcp-state ${extension.state === 'ready' ? 'connected' : ''}`}>{extension.state === 'ready' ? t('plugins.stateReady') : extension.state === 'disabled' ? t('plugins.stateDisabled') : t('plugins.stateToolRequired')}</span></div>
         <p>{extension.message}</p>
       </div>)}</div>
-      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>Configurer les outils</button>
+      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>{t('plugins.configureTools')}</button>
     </section>}
-    {status.hooks.length > 0 && <section className="skill-detail-section" aria-label="Actions automatiques du plugin">
-      <h3>Actions automatiques</h3>
-      <ul className="plugin-friendly-list">{status.hooks.map(hook => <li key={hook.id}>{hook.name} · {hook.enabled ? hookEventLabel(hook.event) : 'désactivée'}</li>)}</ul>
-      <p>Ces actions locales s’exécutent uniquement quand vous utilisez ce plugin et après autorisation.</p>
+    {status.hooks.length > 0 && <section className="skill-detail-section" aria-label={t('plugins.hooksAria')}>
+      <h3>{t('plugins.hooksHeading')}</h3>
+      <ul className="plugin-friendly-list">{status.hooks.map(hook => <li key={hook.id}>{hook.name} · {hook.enabled ? hookEventLabel(hook.event, t) : t('plugins.hookDisabled')}</li>)}</ul>
+      <p>{t('plugins.hooksNote')}</p>
     </section>}
-    {status.scheduledTaskTemplates.length > 0 && <section className="skill-detail-section" aria-label="Automatisations proposées par le plugin">
-      <h3>Automatisations</h3>
+    {status.scheduledTaskTemplates.length > 0 && <section className="skill-detail-section" aria-label={t('plugins.automationsAria')}>
+      <h3>{t('plugins.automationsHeading')}</h3>
       <div className="plugin-mcp-list">{status.scheduledTaskTemplates.map(template => <div className="plugin-mcp-card" key={template.id}>
-        <div className="plugin-mcp-heading"><strong>{template.name}</strong><button className="link-btn" onClick={() => onUseSchedule(template)}>Planifier</button></div>
+        <div className="plugin-mcp-heading"><strong>{template.name}</strong><button className="link-btn" onClick={() => onUseSchedule(template)}>{t('plugins.scheduleAction')}</button></div>
         {template.description && <p>{template.description}</p>}
       </div>)}</div>
     </section>}
@@ -596,6 +720,7 @@ function PluginExtensionsSection({ plugin, onOpenIntegrations, onUseSchedule }: 
 }
 
 function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOpenIntegrations: (opts?: OpenIntegrationsOpts) => void }) {
+  const t = useT()
   const [servers, setServers] = useState<PluginMcpStatus[] | null>(null)
   const [testing, setTesting] = useState(false)
   const [testResults, setTestResults] = useState<PluginMcpTestResult[] | null>(null)
@@ -604,7 +729,7 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
 
   const refresh = () => getPluginMcpStatus(plugin.id)
     .then((value: any) => { setServers(value); setStatusError('') })
-    .catch(error => { setStatusError(errorMessage(error, 'Impossible de charger les outils MCP.')); setServers([]) })
+    .catch(error => { setStatusError(errorMessage(error, t('plugins.mcpLoadFailed'))); setServers([]) })
 
   useEffect(() => {
     let active = true
@@ -613,11 +738,11 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
       .then((value: any) => { if (active) setServers(value) })
       .catch(error => {
         if (!active) return
-        setStatusError(errorMessage(error, 'Impossible de charger les outils MCP.'))
+        setStatusError(errorMessage(error, t('plugins.mcpLoadFailed')))
         setServers([])
       })
     return () => { active = false }
-  }, [plugin.id])
+  }, [plugin.id, t])
 
   const runTest = async () => {
     setTesting(true)
@@ -634,12 +759,12 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
     }
   }
 
-  return <section className="skill-detail-section" aria-label="Outils connectés du plugin">
-    <h3>Outils connectés</h3>
+  return <section className="skill-detail-section" aria-label={t('plugins.mcpAria')}>
+    <h3>{t('plugins.mcpHeading')}</h3>
     <p className="settings-note" style={{ marginTop: 0 }}>
-      Serveurs MCP exposés par ce plugin (outils appelables). Les APIs comme Stooq ou Finnhub sont listées dans Sources — Finnhub n’est pas un outil MCP séparé.
+      {t('plugins.mcpNote')}
     </p>
-    {servers === null ? <p>Vérification de la connexion…</p> : servers.length === 0 ? <p>Les outils de ce plugin restent à configurer.</p> : <div className="plugin-mcp-list">
+    {servers === null ? <p>{t('plugins.mcpChecking')}</p> : servers.length === 0 ? <p>{t('plugins.mcpNeedsConfig')}</p> : <div className="plugin-mcp-list">
       {servers.map(server => {
         const live = testResults?.find((item: any) => item.id === server.id)
         const persisted = server.lastTest
@@ -650,16 +775,16 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
             : null
         const stateClass = result ? (result.ok ? 'connected' : 'failed') : server.enabled ? 'configured' : 'untested'
         const stateLabel = result
-          ? (result.ok ? 'Test réussi' : 'Échec')
+          ? (result.ok ? t('plugins.mcpTestOk') : t('plugins.mcpTestFail'))
           : server.enabled
-            ? 'Installé · non testé'
+            ? t('plugins.mcpInstalledUntested')
             : server.configured
-              ? 'Désactivé'
-              : 'À configurer'
+              ? t('plugins.stateDisabled')
+              : t('plugins.mcpNeedsSetup')
         return <div className="plugin-mcp-card" key={server.id}>
           <div className="plugin-mcp-heading">
             <strong>{server.name}</strong>
-            <span className={`plugin-mcp-state ${stateClass}`} title={result?.testedAt ? `Testé le ${result.testedAt}` : undefined}>
+            <span className={`plugin-mcp-state ${stateClass}`} title={result?.testedAt ? t('plugins.mcpTestedAt', { when: result.testedAt }) : undefined}>
               {stateLabel}
             </span>
           </div>
@@ -671,9 +796,9 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
     </div>}
     <div className="skill-panel-actions">
       <button className="secondary-btn" disabled={testing || !servers?.length} onClick={() => void runTest()}>
-        {testing ? 'Test en cours…' : 'Tester la connexion MCP'}
+        {testing ? t('plugins.mcpTesting') : t('plugins.mcpTestConnection')}
       </button>
-      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>Gérer les connexions</button>
+      <button className="link-btn" onClick={() => onOpenIntegrations({ tab: 'integrations' })}>{t('plugins.manageConnections')}</button>
     </div>
     {statusError && <p className="plugin-version-warning" role="alert">{statusError}</p>}
     {testError && <p className="plugin-version-warning" role="alert">{testError}</p>}
@@ -681,11 +806,12 @@ function PluginMcpSection({ plugin, onOpenIntegrations }: { plugin: Plugin; onOp
 }
 
 function ManifestReadOnlySection({ plugin }: { plugin: Plugin }) {
+  const t = useT()
   const [expanded, setExpanded] = useState(false)
-  return <section className="skill-detail-section" aria-label="Manifeste du plugin">
+  return <section className="skill-detail-section" aria-label={t('plugins.manifestAria')}>
     <h3>
       <button type="button" className="link-btn" aria-expanded={expanded} onClick={() => setExpanded((value: any) => !value)}>
-        Manifeste (lecture seule)
+        {t('plugins.manifestHeading')}
       </button>
     </h3>
     {expanded && <pre className="plugin-manifest-pre">{JSON.stringify(plugin.manifest, null, 2)}</pre>}
@@ -693,4 +819,10 @@ function ManifestReadOnlySection({ plugin }: { plugin: Plugin }) {
 }
 
 function Empty({ text }: { text: string }) { return <div className="task-empty"><span>{text}</span></div> }
-function hookEventLabel(event: string) { return ({ before_task: 'avant la tâche', after_task: 'après la tâche', task_error: 'en cas d’erreur' } as Record<string, string>)[event] ?? event }
+function hookEventLabel(event: string, t: (key: string) => string) {
+  return ({
+    before_task: t('plugins.hookBeforeTask'),
+    after_task: t('plugins.hookAfterTask'),
+    task_error: t('plugins.hookOnError'),
+  } as Record<string, string>)[event] ?? event
+}

@@ -525,6 +525,120 @@ export type PluginInstallState =
   | "update_available"
   | "error";
 
+export type PackCompatibilityLevel =
+  | "native"
+  | "adapted"
+  | "emulated"
+  | "instruction-only"
+  | "partial"
+  | "unsupported"
+  | "blocked";
+
+export type PackComponentKind =
+  | "skill" | "agent" | "team" | "workflow" | "command" | "rule"
+  | "mode" | "mcp" | "tool" | "hook" | "schedule" | "integration"
+  | "runtime" | "asset" | "memory-policy" | "evaluation";
+
+export interface ComponentCompatibility {
+  level: PackCompatibilityLevel;
+  provider: string;
+  runtime: string;
+  operatingSystems: string[];
+  notes: string[];
+}
+
+export interface CapabilityPackComponent {
+  id: string;
+  kind: PackComponentKind;
+  name: string;
+  description: string;
+  sourcePath: string;
+  compatibility: ComponentCompatibility;
+  metadata?: Record<string, unknown>;
+}
+
+/** Canonical wire model shared by IPC, CLI JSON and persistent manifests. */
+export interface CapabilityPack {
+  schemaVersion: string;
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  adapter: string;
+  source: { requested: string; resolvedRef: string; commit?: string };
+  components: CapabilityPackComponent[];
+  dependencies: string[];
+  permissions: string[];
+  warnings: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface AgentDefinition {
+  id: string;
+  packId: string;
+  name: string;
+  description: string;
+  instructionsPath: string;
+  capabilities: Array<'read' | 'search' | 'edit' | 'execute' | 'web' | 'mcp' | 'skill' | 'todo' | 'delegate' | 'schedule' | 'browser' | 'computer-use' | 'memory' | 'artifact' | 'external-write' | string>;
+  preferredModelClass: 'fast' | 'balanced' | 'reasoning-high' | 'inherit' | string;
+  reasoningEffort?: string;
+  canDelegate: boolean;
+  allowedDelegates: string[];
+  maxDelegationDepth: number;
+  maxParallelDelegates: number;
+  compatibility: ComponentCompatibility;
+}
+
+export interface TeamDefinition {
+  id: string;
+  packId: string;
+  name: string;
+  description: string;
+  leader?: string;
+  members: Array<{ componentId: string; role?: string; required: boolean }>;
+  mode: 'coordinate' | 'route' | 'broadcast' | 'tasks' | 'graph';
+  maxIterations: number;
+  maxDepth: number;
+  maxParallelism: number;
+  synthesisPolicy?: string;
+  compatibility: ComponentCompatibility;
+}
+
+export type WorkflowNodeKind =
+  | 'skill' | 'agent' | 'team' | 'mcp' | 'http' | 'openapi' | 'a2a'
+  | 'shell' | 'script' | 'container' | 'subworkflow' | 'set' | 'sequence'
+  | 'parallel' | 'condition' | 'switch' | 'loop' | 'for-each' | 'try-catch'
+  | 'wait' | 'listen' | 'emit' | 'approval' | 'human-input' | 'artifact' | 'raise';
+
+export interface WorkflowGraph {
+  id: string;
+  packId: string;
+  version: string;
+  dslVersion: string;
+  validatorVersion: string;
+  inputSchema?: unknown;
+  outputSchema?: unknown;
+  nodes: Array<{ id: string; kind: WorkflowNodeKind; config: unknown; timeoutSeconds?: number; maxAttempts: number }>;
+  edges: Array<{ from: string; to: string; condition?: string }>;
+  triggers: unknown[];
+  compatibility: ComponentCompatibility;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflowId: string;
+  workflowVersion: string;
+  state: 'pending' | 'running' | 'suspended' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled';
+  input: unknown;
+  context: unknown;
+  output?: unknown;
+  error?: string;
+  nextNode: number;
+  steps: unknown[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface PluginPermission {
   type: string;
   path?: string;
@@ -607,6 +721,14 @@ export interface PluginMcpTestResult {
   message: string;
   tools: string[];
   testedAt?: string | null;
+}
+
+export interface PluginSkillText {
+  name: string;
+  displayName: string;
+  description: string;
+  path?: string;
+  content: string;
 }
 
 export interface PluginIntegrationStatus {
@@ -964,6 +1086,7 @@ export interface AppSettings {
   chromeControlEnabled: boolean;
   /** Confine bob run via Seatbelt (Computer Use off; Chrome/subagents follow settings). `--trust` is passed so skill/plugin writes under ~/.bob/skills are not soft-blocked. */
   sandboxMode: boolean;
+  bobSandboxEngine?: 'macos' | 'native';
   /**
    * When true, Bob Work may retrieve short excerpts from other conversations
    * (preferring the same project) to enrich prompts.
@@ -981,13 +1104,40 @@ export interface AppSettings {
   mcpGatewayTools?: string[];
   /** Run Bob's native context condensation before a turn when usage is high. */
   autoCondenseEnabled: boolean;
-  /** Trigger native /condense when context usage reaches this ratio (0–1). */
+  /** Safety-net ratio after ContextBuilder budgets (0–1, default 0.85). */
   autoCondenseThreshold: number;
+  /** ContextBuilder Hot Context budget in tokens. */
+  contextHotBudgetTokens?: number;
+  /** ContextBuilder Warm Memory budget in tokens. */
+  contextMemoryBudgetTokens?: number;
+  /** ContextBuilder AgentState projection budget in tokens. */
+  contextAgentStateBudgetTokens?: number;
+  /** Tokens reserved for completion / upcoming tool turns. */
+  contextReserveCompletionTokens?: number;
   /** Allow Bob to use a locally captured position for nearby searches and route origins. */
   locationEnabled?: boolean;
   currentLatitude?: number;
   currentLongitude?: number;
   currentLocationUpdatedAt?: string;
+  /** `bob` uses Bob Shell; `ica` selects the configured Agno-backed inference endpoint. */
+  agentProvider: 'bob' | 'ica';
+  icaApiUrl: string;
+  /** Inference endpoint family; legacy `ica*` names are retained for IPC compatibility. */
+  icaEndpointKind: 'ica' | 'ollama' | 'custom';
+  icaProfiles: Partial<Record<'ica' | 'ollama' | 'custom', InferenceProfile>>;
+  icaDefaultModel: string;
+  icaReasoningEffort: 'low' | 'medium' | 'high';
+  icaKnownModels: string[];
+  /** Base URL that last passed a live inference prediction test. Empty until then. */
+  icaVerifiedUrl: string;
+}
+
+export interface InferenceProfile {
+  apiUrl: string;
+  defaultModel: string;
+  reasoningEffort: 'low' | 'medium' | 'high';
+  knownModels: string[];
+  verifiedUrl: string;
 }
 
 export interface PersistentMemory {
@@ -1071,8 +1221,25 @@ export interface ShellProfile {
   supportsMcp: boolean;
   supportsSubagents: boolean;
   supportsLimits: boolean;
+  supportsAcp?: boolean;
+  supportsSandbox?: boolean;
+  supportsCommandSecurity?: boolean;
+  supportsConfigDir?: boolean;
   modes: BobMode[];
   checkedAt: string;
+}
+
+export interface BobInstallationStatus {
+  packageName: string;
+  installedVersion?: string | null;
+  availableVersion?: string | null;
+  updateAvailable: boolean;
+  previousVersion?: string | null;
+  rollbackAvailable: boolean;
+  managed: boolean;
+  canManage: boolean;
+  checkedAt?: string | null;
+  error?: string | null;
 }
 
 export interface SearchResult {

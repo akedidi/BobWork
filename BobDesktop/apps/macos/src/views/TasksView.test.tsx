@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useNavigate, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import TasksView from './TasksView'
+import { useAppStore } from '../stores/appStore'
 
 const mocks = vi.hoisted(() => ({
   getTasks: vi.fn(),
@@ -35,6 +36,7 @@ const task = {
 
 describe('TasksView pinning', () => {
   beforeEach(() => {
+    useAppStore.setState({ settings: null })
     mocks.getTasks.mockReset().mockResolvedValue([task])
     mocks.getTaskDetail.mockReset().mockResolvedValue(null)
     mocks.updateTaskPinned.mockReset().mockResolvedValue(undefined)
@@ -47,6 +49,19 @@ describe('TasksView pinning', () => {
     fireEvent.click(pin)
 
     await waitFor(() => expect(mocks.updateTaskPinned).toHaveBeenCalledWith('task-1', true))
+  })
+
+  it('resumes interrupted Agno work with its task state and original restrictive mode without a Shell checkpoint', async () => {
+    useAppStore.setState({ settings: { agentProvider: 'ica' } as never })
+    const interrupted = { ...task, state: 'failed', mode: 'plan', conversationId: 'conv-1', errors: [{ code: 'desktop-interrupted' }] }
+    mocks.getTasks.mockResolvedValue([interrupted])
+    mocks.getTaskDetail.mockResolvedValue({ task: interrupted, runs: [], inputs: [], outputs: [], events: [] })
+    function Target() { const location = useLocation(); return <output aria-label="Reprise">{JSON.stringify(location.state)}</output> }
+    render(<MemoryRouter initialEntries={[{ pathname: '/tasks', state: { taskId: task.id } }]}><Routes><Route path="/tasks" element={<TasksView />} /><Route path="/chat/:id" element={<Target />} /></Routes></MemoryRouter>)
+    const resume = await screen.findByRole('button', { name: 'Reprendre le travail' })
+    expect(screen.getAllByText('Interrompu au redémarrage')).toHaveLength(2)
+    fireEvent.click(resume)
+    expect(JSON.parse((await screen.findByLabelText('Reprise')).textContent ?? '{}')).toMatchObject({ resumeTaskId: task.id, mode: 'plan' })
   })
 
   it('provides a dedicated pinned filter', async () => {

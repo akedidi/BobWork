@@ -205,7 +205,7 @@ export function useConnectorForms({ setStatus, loadMcp, setTab }: { setStatus: (
         args: [],
         enabled: true,
       },
-      'Connecteur OAuth / MCP distant ajouté. Autorisez-le ensuite si le serveur le demande.',
+      t('integrations.oauthMcpAdded'),
       () => setOauthMcpForm({ originalName: '', name: '', url: '', transport: 'streamable-http' }),
     )
   }

@@ -1,8 +1,17 @@
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 use crate::error::AppError;
+use crate::services::bob::BobService;
+
+/// Default updater manifest published by Bob Work releases on GitHub Enterprise.
+#[cfg(test)]
+pub const DEFAULT_UPDATER_ENDPOINT: &str =
+    "https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +48,62 @@ fn append_smoke_event(path: &std::path::Path, value: serde_json::Value) {
     }
 }
 
+fn env_token(names: &[&str]) -> Option<String> {
+    names.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    })
+}
+
+fn gh_enterprise_token() -> Option<String> {
+    let output = Command::new("gh")
+        .args(["auth", "token", "--hostname", "github.ibm.com"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Resolve a token that can read private GHES release assets for BobWork.
+fn resolve_updater_token(app: &AppHandle) -> Option<String> {
+    if let Some(token) = env_token(&["BOBWORK_UPDATER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) {
+        return Some(token);
+    }
+    if let Some(bob) = app.try_state::<BobService>() {
+        if let Some(token) = bob.integration_access_token("github") {
+            let value = token.trim().to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    gh_enterprise_token()
+}
+
+fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, AppError> {
+    let mut builder = app.updater_builder();
+    if let Some(token) = resolve_updater_token(app) {
+        // Private github.ibm.com release assets require an authenticated GET.
+        builder = builder
+            .header("Authorization", format!("Bearer {token}"))
+            .map_err(updater_error)?
+            .header("Accept", "application/octet-stream")
+            .map_err(updater_error)?;
+    }
+    // Keep request timeouts bounded so Settings does not hang on GHES outages.
+    builder = builder.timeout(Duration::from_secs(30));
+    builder.build().map_err(updater_error)
+}
+
 /// Release-only smoke hook used by the macOS updater certification workflow.
 /// It remains inert unless both explicit environment variables are present.
 pub fn start_updater_smoke_if_requested(app: AppHandle) {
@@ -54,7 +119,7 @@ pub fn start_updater_smoke_if_requested(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let current = app.package_info().version.to_string();
         let result = async {
-            let updater = app.updater().map_err(updater_error)?;
+            let updater = build_updater(&app)?;
             let Some(update) = updater.check().await.map_err(updater_error)? else {
                 append_smoke_event(
                     &marker_path,
@@ -103,7 +168,7 @@ pub fn start_updater_smoke_if_requested(app: AppHandle) {
 #[tauri::command]
 pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, AppError> {
     let current_version = app.package_info().version.to_string();
-    let updater = app.updater().map_err(updater_error)?;
+    let updater = build_updater(&app)?;
     let update = updater.check().await.map_err(updater_error)?;
 
     Ok(match update {
@@ -126,7 +191,7 @@ pub async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, AppE
 
 #[tauri::command]
 pub async fn install_available_update(app: AppHandle) -> Result<(), AppError> {
-    let updater = app.updater().map_err(updater_error)?;
+    let updater = build_updater(&app)?;
     let Some(update) = updater.check().await.map_err(updater_error)? else {
         return Err(AppError::ValidationFailed(
             "Aucune mise à jour n’est disponible.".into(),
@@ -153,4 +218,15 @@ pub async fn install_available_update(app: AppHandle) -> Result<(), AppError> {
         .map_err(updater_error)?;
 
     app.restart()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DEFAULT_UPDATER_ENDPOINT;
+
+    #[test]
+    fn default_endpoint_targets_bobwork_ghes_releases() {
+        assert!(DEFAULT_UPDATER_ENDPOINT.starts_with("https://github.ibm.com/"));
+        assert!(DEFAULT_UPDATER_ENDPOINT.ends_with("/BobWork/releases/latest/download/latest.json"));
+    }
 }

@@ -17,6 +17,8 @@ jobs:
     name: Sign · Publish · Updater
     runs-on: macos-latest
     timeout-minutes: 120
+    env:
+      BOB_WORK_AGENT_SUPPORT: ${{ vars.BOB_WORK_AGENT_SUPPORT || 'all' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -89,6 +91,9 @@ jobs:
         working-directory: BobDesktop/apps/macos
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+          # Derive the client updater endpoint from this GHES repository's releases.
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/create-release-config.mjs
 
       - name: Download shared document runtimes

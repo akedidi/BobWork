@@ -1,3 +1,5 @@
+import TelegramRemoteCard from './TelegramRemoteCard'
+import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useRef, useState } from 'react'
 import { listen } from '@tauri-apps/api/event'
 import type { RemoteControlStatus } from '../../lib/ipc'
@@ -125,6 +127,11 @@ export default function RemoteSettingsTab(props: any) {
         </SettingsFields>
         {enabled && (
           <div className="remote-control-panel">
+            {status?.state === 'ready' && status.connectionUrl && (
+              <div style={{ display: 'inline-flex', padding: 16, background: '#fff', borderRadius: 16, marginBottom: 16 }}>
+                <QRCodeSVG value={status.connectionUrl} size={196} marginSize={2} level="M" aria-label={`${t('settings.remoteEnable')} QR`} />
+              </div>
+            )}
             {waiting && (
               <div className="remote-control-wait" role="status" aria-busy="true">
                 <span className="task-spinner" aria-hidden="true" />
@@ -149,6 +156,7 @@ export default function RemoteSettingsTab(props: any) {
           </div>
         )}
       </Card>
+      <TelegramRemoteCard t={t} />
       {/* Hidden until the remote MCP gateway is ready to ship. */}
       {false && <McpGatewaySettings settings={settings} change={change} t={t} />}
     </>

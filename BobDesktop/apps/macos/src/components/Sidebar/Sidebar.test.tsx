@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => ({
   updateTaskPinned: vi.fn(),
   searchWorkspace: vi.fn(),
   getUsageStatus: vi.fn().mockResolvedValue(null),
+  getSettings: vi.fn().mockResolvedValue({ agentProvider: 'bob' }),
+  peekCachedSettings: vi.fn().mockReturnValue({ agentProvider: 'bob' }),
+  getIcaStatus: vi.fn().mockResolvedValue({ ready: false, agentProvider: 'bob' }),
+  getIcaUsage: vi.fn().mockResolvedValue({ available: false, totalTokens: 0, message: '' }),
   getBobAuthSnapshot: vi.fn().mockResolvedValue({ found: true, authenticated: true, authenticationMethod: 'api_key_session' }),
   getAppInfo: vi.fn().mockResolvedValue({ appName: 'Bob Work', appVersion: '0.1.9' }),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
@@ -43,6 +47,10 @@ vi.mock('../../lib/ipc', () => ({
   updateTaskPinned: mocks.updateTaskPinned,
   searchWorkspace: mocks.searchWorkspace,
   getUsageStatus: mocks.getUsageStatus,
+  getSettings: mocks.getSettings,
+  peekCachedSettings: mocks.peekCachedSettings,
+  getIcaStatus: mocks.getIcaStatus,
+  getIcaUsage: mocks.getIcaUsage,
   getAppInfo: mocks.getAppInfo,
 }))
 
@@ -78,6 +86,35 @@ describe('Sidebar', () => {
     )
     expect(await screen.findByText('Bob Work-test')).toBeVisible()
     expect(screen.getByText('Nouveau chat')).toBeVisible()
+  })
+
+  it('exposes primary navigation as focusable buttons with the current page announced', async () => {
+    render(<MemoryRouter><Sidebar /><LocationProbe /></MemoryRouter>)
+    for (const [name, route] of [['Planifié', '/schedules'], ['Tâches', '/tasks'], ['Artefacts', '/artifacts'], ['Plugins', '/plugins'], ['Skills', '/skills'], ['Intégrations et MCP', '/integrations']]) {
+      const control = await screen.findByRole('button', { name })
+      expect(control.tagName).toBe('BUTTON')
+      expect(control).not.toHaveAttribute('tabindex', '-1')
+      fireEvent.click(control)
+      expect(screen.getByTestId('location')).toHaveTextContent(route)
+      expect(control).toHaveAttribute('aria-current', 'page')
+    }
+    expect(screen.getByRole('button', { name: 'Nouveau chat' })).toBeVisible()
+  })
+
+  it('keeps Bot out of navigation and empty search suggestions', async () => {
+    render(
+      <MemoryRouter>
+        <Sidebar />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByRole('button', { name: 'Nouveau chat' })).toBeVisible()
+    expect(screen.queryByTestId('nav-bot')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Bot' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Rechercher'))
+    const search = await screen.findByRole('dialog', { name: 'Rechercher' })
+    expect(within(search).getByRole('button', { name: /Planifié/ })).toBeVisible()
+    expect(within(search).queryByRole('button', { name: 'Bot' })).not.toBeInTheDocument()
   })
 
   it('expose Artefacts et remplace le corps de la barre par Priorité', async () => {
@@ -141,6 +178,26 @@ describe('Sidebar', () => {
     const timestamp = document.querySelector('time[datetime="2026-08-11T14:30:00Z"]')
     expect(timestamp).toBeVisible()
     expect(timestamp?.textContent).not.toBe('')
+  })
+
+  it('masque les diagnostics GoalEvaluator dans les résultats de recherche', async () => {
+    mocks.searchWorkspace.mockResolvedValueOnce([{
+      entityType: 'message',
+      entityId: 'conversation-1',
+      title: 'Conversation locale',
+      snippet: 'GoalEvaluator a refusé la clôture (incomplete) : Objectif multi-étapes sans plan structuré vérifiable.',
+      score: -1,
+      messageCreatedAt: '2026-09-25T15:20:00Z',
+    }])
+    render(<MemoryRouter><Sidebar /></MemoryRouter>)
+
+    fireEvent.click(screen.getByTitle('Rechercher'))
+    fireEvent.change(await screen.findByPlaceholderText('Rechercher dans les chats'), {
+      target: { value: 'GoalEvaluator' },
+    })
+
+    expect(await screen.findByText('La tâche n’a pas pu être finalisée correctement.')).toBeVisible()
+    expect(screen.queryByText(/GoalEvaluator a refusé/)).not.toBeInTheDocument()
   })
 
   it('garde le panneau Priorité ouvert après le clic d’ouverture', async () => {
@@ -248,6 +305,10 @@ describe('Sidebar', () => {
     mocks.updateTaskPinned.mockResolvedValue(undefined)
     mocks.searchWorkspace.mockResolvedValue([])
     mocks.getUsageStatus.mockResolvedValue(null)
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'bob' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'bob' })
+    mocks.getIcaStatus.mockResolvedValue({ ready: false, agentProvider: 'bob' })
+    mocks.getIcaUsage.mockResolvedValue({ available: false, totalTokens: 0, message: '' })
     useAppStore.setState({ activeProjectId: null, projects, conversations, tasks: [], bobStatus: 'ready', notifications: [], notificationsOpen: false, unreadConversationIds: [], unreadCompletedTasks: [] })
   })
 
@@ -628,6 +689,180 @@ describe('Sidebar', () => {
     )
     expect(await screen.findByRole('button', { name: 'Réglages' })).toBeVisible()
     expect(screen.queryByText(/@/)).not.toBeInTheDocument()
+  })
+
+  it('masque le contexte et les compteurs quand un runtime hors Bob est actif', async () => {
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'ica' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'ica' })
+    mocks.getIcaStatus.mockResolvedValue({ ready: true })
+    mocks.getIcaUsage.mockResolvedValue({
+      available: true,
+      totalTokens: 1280,
+      message: 'ok',
+      unit: 'tokens',
+    })
+    mocks.getUsageStatus.mockResolvedValue({
+      available: true,
+      usedAmount: 10,
+      totalAmount: 100,
+      remainingAmount: 90,
+      unit: 'Bobcoins',
+      message: 'ok',
+    })
+    useAppStore.setState({ bobStatus: 'ready' })
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    )
+    await waitFor(() => {
+      expect(screen.queryByText('Contexte')).not.toBeInTheDocument()
+      expect(screen.queryByText('tokens')).not.toBeInTheDocument()
+      expect(screen.queryByText('Bobcoins')).not.toBeInTheDocument()
+    })
+  })
+
+  it('switch ICA→Bob restores Context and Bobcoins', async () => {
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'ica' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'ica' })
+    mocks.getIcaStatus.mockResolvedValue({ ready: true })
+    mocks.getIcaUsage.mockResolvedValue({
+      available: true,
+      totalTokens: 1280,
+      promptTokens: 1000,
+      completionTokens: 280,
+      requests: 3,
+      message: 'ok',
+    })
+    mocks.getUsageStatus.mockResolvedValue({
+      available: true,
+      usedAmount: 10,
+      totalAmount: 100,
+      remainingAmount: 90,
+      unit: 'Bobcoins',
+      message: 'ok',
+    })
+    useAppStore.setState({ bobStatus: 'ready' })
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(screen.queryByText('Contexte')).not.toBeInTheDocument())
+
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'bob' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'bob' })
+    await act(async () => {
+      mocks.listeners.get('settings-updated')?.({ payload: { agentProvider: 'bob' } })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(await screen.findByText('Bobcoins')).toBeVisible()
+    expect(screen.getByText('Contexte')).toBeVisible()
+    expect(screen.queryByText('tokens')).not.toBeInTheDocument()
+
+    await act(async () => {
+      mocks.listeners.get('ica-usage-updated')?.({
+        payload: {
+          available: true,
+          totalTokens: 9999,
+          promptTokens: 9000,
+          completionTokens: 999,
+          requests: 9,
+          message: 'stale',
+        },
+      })
+      await Promise.resolve()
+    })
+    expect(screen.getByText('Bobcoins')).toBeVisible()
+    expect(screen.queryByText('tokens')).not.toBeInTheDocument()
+  })
+
+  it('restores Bobcoins when Bob became ready after the sidebar mounted', async () => {
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'ica' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'ica' })
+    mocks.getUsageStatus.mockResolvedValue({
+      available: true,
+      usedAmount: 12,
+      totalAmount: 100,
+      remainingAmount: 88,
+      unit: 'Bobcoins',
+      message: 'ok',
+    })
+    useAppStore.setState({ bobStatus: 'detecting' })
+
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(useAppStore.getState().bobStatus).toBe('ready'))
+    expect(screen.queryByText('Bobcoins')).not.toBeInTheDocument()
+
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'bob' })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'bob' })
+    await act(async () => {
+      mocks.listeners.get('settings-updated')?.({ payload: { agentProvider: 'bob' } })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(await screen.findByText('Bobcoins')).toBeVisible()
+    expect(screen.getByText('Contexte')).toBeVisible()
+    expect(mocks.getUsageStatus).toHaveBeenCalledWith(true)
+  })
+
+  it.each([
+    ['ica', 'settings-updated'],
+    ['ollama', 'bob-settings-updated'],
+    ['custom', 'settings-updated'],
+  ] as const)('switch Bob→%s (%s) hides Context and all usage counters', async (kind, channel) => {
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'bob', icaEndpointKind: kind })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'bob', icaEndpointKind: kind })
+    mocks.getIcaStatus.mockResolvedValue({ ready: true })
+    mocks.getIcaUsage.mockResolvedValue({
+      available: true,
+      totalTokens: 640,
+      promptTokens: 400,
+      completionTokens: 240,
+      requests: 1,
+      message: 'ok',
+    })
+    mocks.getUsageStatus.mockResolvedValue({
+      available: true,
+      usedAmount: 10,
+      totalAmount: 100,
+      remainingAmount: 90,
+      unit: 'Bobcoins',
+      message: 'ok',
+    })
+    useAppStore.setState({ bobStatus: 'ready' })
+    render(
+      <MemoryRouter>
+        <Sidebar />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('Bobcoins')).toBeVisible()
+
+    mocks.getSettings.mockResolvedValue({ agentProvider: 'ica', icaEndpointKind: kind })
+    mocks.peekCachedSettings.mockReturnValue({ agentProvider: 'ica', icaEndpointKind: kind })
+    await act(async () => {
+      if (channel === 'settings-updated') {
+        mocks.listeners.get('settings-updated')?.({ payload: { agentProvider: 'ica', icaEndpointKind: kind } })
+      } else {
+        window.dispatchEvent(new CustomEvent('bob-settings-updated', {
+          detail: { agentProvider: 'ica', icaEndpointKind: kind },
+        }))
+      }
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Contexte')).not.toBeInTheDocument()
+      expect(screen.queryByText('tokens')).not.toBeInTheDocument()
+      expect(screen.queryByText('Bobcoins')).not.toBeInTheDocument()
+    })
   })
 
   it('relit le statut Bobcoins chaque minute pour les autres apps Bob', async () => {

@@ -20,8 +20,9 @@ const ORCA_CLI_SKILL: &str = include_str!("../../resources/skills/orca-cli/SKILL
 const ORCHESTRATION_SKILL: &str = include_str!("../../resources/skills/orchestration/SKILL.md");
 const CAPABILITY_ROUTER_SKILL: &str =
     include_str!("../../resources/skills/capability-router/SKILL.md");
-const IMAGE_ANNOTATE_SKILL: &str =
-    include_str!("../../resources/skills/image-annotate/SKILL.md");
+const WATCHERS_SKILL: &str = include_str!("../../resources/skills/watchers/SKILL.md");
+const WATCHERS_HELPER: &str = include_str!("../../resources/skills/watchers/scripts/watchers.py");
+const IMAGE_ANNOTATE_SKILL: &str = include_str!("../../resources/skills/image-annotate/SKILL.md");
 
 pub struct WorkspaceService;
 
@@ -80,6 +81,9 @@ impl WorkspaceService {
 
     pub fn list_skills(&self, workspace: Option<&str>) -> Vec<Skill> {
         let mut roots: Vec<(PathBuf, String)> = vec![];
+        for root in crate::services::ica_catalog::skill_source_roots() {
+            roots.push((root, crate::services::ica_catalog::ICA_SCOPE.into()));
+        }
         if let Some(home) = dirs::home_dir() {
             roots.push((home.join(".bob/skills"), "global-bob".into()));
             roots.push((home.join(".agents/skills"), "global-agents".into()));
@@ -103,6 +107,16 @@ impl WorkspaceService {
                 }
                 let skill_dir = entry.path();
                 let slug = entry.file_name().to_string_lossy().to_string();
+                if crate::services::ica_catalog::is_ica_runtime_scope(&scope)
+                    && crate::services::ica_catalog::is_skipped(&slug)
+                {
+                    continue;
+                }
+                if crate::services::ica_catalog::is_ica_skill_slug(&slug)
+                    && !crate::services::ica_catalog::is_ica_runtime_scope(&scope)
+                {
+                    continue;
+                }
                 if !seen.insert(slug.clone()) {
                     continue;
                 }
@@ -110,14 +124,18 @@ impl WorkspaceService {
                 // SKILL.md + `.bob-work-plugin.json`. They belong in Plugins,
                 // not the Skills catalog — listing both confuses "I asked for a
                 // plugin" vs "why is this a skill?".
-                if skill_dir.join(".bob-work-plugin.json").is_file()
-                    || skill_dir.join(".bob-work-plugin-id").is_file()
+                if !crate::services::ica_catalog::is_ica_runtime_scope(&scope)
+                    && (skill_dir.join(".bob-work-plugin.json").is_file()
+                        || skill_dir.join(".bob-work-plugin-id").is_file())
                 {
                     continue;
                 }
                 let Some(mut skill) = read_skill_entry(&skill_dir, &slug, &scope, None, "") else {
                     continue;
                 };
+                if crate::services::ica_catalog::is_ica_runtime_scope(&scope) {
+                    skill = crate::services::ica_catalog::mark_ica_skill(skill);
+                }
                 skill.child_skills = list_nested_skills(&skill_dir, &slug, &scope, skill.builtin);
                 skills.push(skill);
             }
@@ -207,7 +225,16 @@ impl WorkspaceService {
             updated_at,
             parent_slug: None,
             relative_path: String::new(),
-            child_skills: list_nested_skills(&skill_dir, &slug, if input.workspace.is_some() { "workspace-bob" } else { "global-bob" }, skill_is_builtin(&skill_dir, &slug)),
+            child_skills: list_nested_skills(
+                &skill_dir,
+                &slug,
+                if input.workspace.is_some() {
+                    "workspace-bob"
+                } else {
+                    "global-bob"
+                },
+                skill_is_builtin(&skill_dir, &slug),
+            ),
         })
     }
 
@@ -447,13 +474,30 @@ impl WorkspaceService {
                 "plugin",
                 Some("Capability router"),
             ),
+            "watchers" => {
+                let skill = self.install_bundled_builtin_skill(
+                    "watchers",
+                    WATCHERS_SKILL,
+                    "plugin",
+                    Some("Watchers"),
+                )?;
+                let scripts = Path::new(&skill.source_path)
+                    .parent()
+                    .ok_or_else(|| AppError::Io("Missing skill directory".into()))?
+                    .join("scripts");
+                std::fs::create_dir_all(&scripts)?;
+                std::fs::write(scripts.join("watchers.py"), WATCHERS_HELPER)?;
+                Ok(skill)
+            }
             "image-annotate" => self.install_bundled_builtin_skill(
                 "image-annotate",
                 IMAGE_ANNOTATE_SKILL,
                 "designer",
                 Some("Image annotate"),
             ),
-            _ => Err(AppError::ValidationFailed("Ce skill intégré n’existe pas.".into())),
+            _ => Err(AppError::ValidationFailed(
+                "Ce skill intégré n’existe pas.".into(),
+            )),
         }
     }
 
@@ -956,10 +1000,6 @@ impl WorkspaceService {
         }
     }
 
-    pub fn usage_status(&self, db: &Database) -> UsageStatus {
-        self.usage_status_with_refresh(db, false)
-    }
-
     pub fn publish_usage_status<R: tauri::Runtime>(
         app: &tauri::AppHandle<R>,
         force: bool,
@@ -1392,8 +1432,7 @@ mod skill_tests {
 
     #[test]
     fn discovers_nested_skills_under_pack_skills_directory() {
-        let root =
-            std::env::temp_dir().join(format!("bob-work-nested-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("bob-work-nested-{}", uuid::Uuid::new_v4()));
         let pack = root.join("research-pack");
         let nested = pack.join("skills").join("web-scan");
         std::fs::create_dir_all(&nested).unwrap();
@@ -1466,6 +1505,53 @@ mod skill_tests {
     }
 
     #[test]
+    fn list_skills_exposes_all_ica_packs_in_the_ica_skill_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let planning = tmp.path().join("planning");
+        std::fs::create_dir_all(&planning).unwrap();
+        std::fs::write(
+            planning.join("SKILL.md"),
+            "---\nname: Planning\ndescription: Structure a plan.\n---\n\nPlan first.\n",
+        )
+        .unwrap();
+        let pptx = tmp.path().join("pptx-ibm");
+        std::fs::create_dir_all(&pptx).unwrap();
+        std::fs::write(
+            pptx.join("SKILL.md"),
+            "---\nname: PowerPoint IBM\ndescription: Build slides.\n---\n\nUse scripts.\n",
+        )
+        .unwrap();
+        std::env::set_var("BOB_ICA_SKILLS_DIR", tmp.path());
+        let listed = WorkspaceService::new().list_skills(None);
+        std::env::remove_var("BOB_ICA_SKILLS_DIR");
+        let ica: Vec<_> = listed
+            .iter()
+            .filter(|skill| skill.scope == "global-ica")
+            .map(|skill| skill.slug.as_str())
+            .collect();
+        assert!(
+            ica.contains(&"planning"),
+            "ICA instruction packs belong in Skills: {ica:?}"
+        );
+        assert!(
+            ica.contains(&"pptx-ibm"),
+            "ICA script packs are skills, not plugins: {ica:?}"
+        );
+        let planning = listed
+            .iter()
+            .find(|skill| skill.slug == "planning")
+            .expect("planning skill");
+        assert!(planning.builtin);
+        assert_eq!(planning.scope, "global-ica");
+        let pptx = listed
+            .iter()
+            .find(|skill| skill.slug == "pptx-ibm")
+            .expect("pptx skill");
+        assert!(pptx.builtin);
+        assert_eq!(pptx.scope, "global-ica");
+    }
+
+    #[test]
     fn distinguishes_personal_skills_from_builtins_using_bundle_markers() {
         let path = isolated_skill();
         let skill_dir = path.parent().unwrap();
@@ -1486,7 +1572,7 @@ mod skill_tests {
         let (metadata, body) = parse_frontmatter(MEETING_MINUTES_SKILL);
         assert_eq!(
             metadata.get("name").and_then(Value::as_str),
-            Some("Compte rendu professionnel")
+            Some("Meeting minutes")
         );
         assert_eq!(
             metadata.get("icon").and_then(Value::as_str),
@@ -1565,12 +1651,8 @@ fn sort_skills_for_display(skills: &mut [Skill]) {
     });
 }
 
-const FIRST_PARTY_AGENT_SKILL_SLUGS: &[&str] = &[
-    "orca-cli",
-    "computer-use",
-    "find-skills",
-    "orchestration",
-];
+const FIRST_PARTY_AGENT_SKILL_SLUGS: &[&str] =
+    &["orca-cli", "computer-use", "find-skills", "orchestration"];
 
 fn skill_is_builtin(skill_dir: &Path, slug: &str) -> bool {
     skill_dir_is_builtin(skill_dir) || FIRST_PARTY_AGENT_SKILL_SLUGS.contains(&slug)
@@ -1594,7 +1676,10 @@ fn skill_dir_is_builtin(skill_dir: &Path) -> bool {
 
 fn skill_markdown_path(root: &Path, slug: &str) -> PathBuf {
     if let Some((parent, child)) = slug.split_once('/') {
-        root.join(parent).join("skills").join(child).join("SKILL.md")
+        root.join(parent)
+            .join("skills")
+            .join(child)
+            .join("SKILL.md")
     } else {
         root.join(slug).join("SKILL.md")
     }
@@ -1637,7 +1722,12 @@ fn read_skill_entry(
     let (created_at, updated_at) = skill_timestamps(&path);
     let top_level_slug = parent_slug.unwrap_or(slug);
     let top_level_dir = parent_slug
-        .map(|_| skill_dir.parent().and_then(|p| p.parent()).unwrap_or(skill_dir))
+        .map(|_| {
+            skill_dir
+                .parent()
+                .and_then(|p| p.parent())
+                .unwrap_or(skill_dir)
+        })
         .unwrap_or(skill_dir);
     let builtin = skill_is_builtin(top_level_dir, top_level_slug);
     Some(Skill {

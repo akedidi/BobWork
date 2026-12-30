@@ -1,5 +1,5 @@
 import type { Plugin, PluginCategory } from '@bob-work/shared-types';
-import { isBuiltinPlugin } from './builtinCatalog';
+import { isBuiltinPlugin, isIcaPlugin } from './builtinCatalog';
 import { getActiveLocale } from '../i18n';
 import { translate } from '../i18n/translate';
 
@@ -40,6 +40,8 @@ export type PluginMetadata = {
   resources?: Array<{ kind?: string; label?: string; optional?: boolean; provider?: string; notes?: string; script?: string; runtimeId?: string; command?: string }>;
   /** Objects (IBM-style) or string paths/names (prompt-created plugins). */
   skills?: Array<string | { name?: string; displayName?: string; description?: string; path?: string }>;
+  agents?: Array<string | { id?: string; name?: string; displayName?: string; description?: string; path?: string; tools?: string[] | string; model?: string }>;
+  teams?: Array<string | { id?: string; name?: string; displayName?: string; description?: string; path?: string; members?: unknown[] }>;
   bundledContent?: {
     instructions?: Array<{ label?: string; path?: string }>
     referenceDocs?: number
@@ -58,6 +60,55 @@ export type PluginSkillRef = {
   description: string
   path?: string
 };
+
+export type PluginAgentRef = {
+  id: string
+  name: string
+  description: string
+  path?: string
+  tools: string[]
+  model?: string
+  kind: 'agent' | 'team'
+};
+
+export function pluginAgentsOf(manifest: PluginMetadata): PluginAgentRef[] {
+  const output: PluginAgentRef[] = []
+  const append = (entries: PluginMetadata['agents'] | PluginMetadata['teams'], kind: 'agent' | 'team') => {
+    if (!Array.isArray(entries)) return
+    for (const entry of entries) {
+      const raw = typeof entry === 'string' ? { path: entry } : entry
+      if (!raw || typeof raw !== 'object') continue
+      const path = typeof raw.path === 'string' ? raw.path : undefined
+      const fallback = path
+        ? skillNameFromPath(path).replace(/\.(?:md|markdown|ya?ml|json)$/i, '')
+        : ''
+      const id = (typeof raw.id === 'string' && raw.id.trim())
+        || (typeof raw.name === 'string' && raw.name.trim())
+        || fallback
+      if (!id) continue
+      const name = (typeof raw.displayName === 'string' && raw.displayName.trim())
+        || (typeof raw.name === 'string' && raw.name.trim())
+        || humanizeTaskName(id)
+      const tools = Array.isArray((raw as any).tools)
+        ? (raw as any).tools.filter((tool: unknown): tool is string => typeof tool === 'string')
+        : typeof (raw as any).tools === 'string'
+          ? (raw as any).tools.split(',').map((tool: string) => tool.trim()).filter(Boolean)
+          : []
+      output.push({
+        id,
+        name,
+        description: typeof raw.description === 'string' ? raw.description : '',
+        path,
+        tools,
+        model: typeof (raw as any).model === 'string' ? (raw as any).model : undefined,
+        kind,
+      })
+    }
+  }
+  append(manifest.agents, 'agent')
+  append(manifest.teams, 'team')
+  return output
+}
 
 export type PluginWorkflowRef = {
   id: string
@@ -318,6 +369,7 @@ export const isEnabled = (plugin: Plugin) => plugin.installState === 'installed'
 export const isProtectedBuiltin = (plugin: Plugin) => isBuiltinPlugin(plugin);
 
 export const pluginKindLabel = (plugin: Plugin) => {
+  if (isIcaPlugin(plugin)) return t('plugins.kindIca');
   if (isProtectedBuiltin(plugin)) return t('plugins.kindBuiltin');
   // `agentic` records how the bundle was created; `scope` is what the user owns.
   // A prompt-created plugin is therefore personal, not a separate catalog kind.
@@ -328,6 +380,10 @@ export const pluginKindLabel = (plugin: Plugin) => {
 };
 
 export const pluginMentionId = (plugin: Plugin) => {
+  // Built-in ICA packs have a catalog identity that is intentionally more
+  // specific than their short display slug. Keep that stable identity in
+  // prompt mentions so it cannot collide with a personal plugin.
+  if (isIcaPlugin(plugin) && isProtectedBuiltin(plugin)) return plugin.id;
   const slug = metadataOf(plugin).slug?.trim();
   return plugin.scope === 'personal' && slug ? slug : plugin.id;
 };

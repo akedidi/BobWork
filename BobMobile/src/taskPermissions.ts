@@ -35,10 +35,15 @@ export const TASK_PERMISSIONS: TaskPermissionDefinition[] = [
 
 export const DEFAULT_TASK_APPROVAL: TaskApprovalSettings = {
   autoApprovalEnabled: true,
-  allowedPermissions: ['read'],
+  allowedPermissions: ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode'],
 }
 
 const ALL_IDS = TASK_PERMISSIONS.map(item => item.id)
+
+/** Full execution baseline, used by Auto and Agent/Orchestrator. */
+export const AGENT_GROUPS_FOR_PERMISSIONS = [
+  'read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode',
+] as const
 
 export function isTaskPermissionId(value: string): value is TaskPermissionId {
   return (ALL_IDS as string[]).includes(value)
@@ -47,6 +52,8 @@ export function isTaskPermissionId(value: string): value is TaskPermissionId {
 export function forbiddenTaskPermissionIds(options: {
   mcpEnabled: boolean
   subagentsEnabled: boolean
+  /** @deprecated ICA and Bob share the same checklist; ignored. */
+  icaRuntime?: boolean
 }): TaskPermissionId[] {
   const forbidden: TaskPermissionId[] = []
   if (!options.mcpEnabled) forbidden.push('mcp')
@@ -71,9 +78,16 @@ export function getVisibleTaskPermissions(
 export function groupsForMode(modeId: string): string[] | undefined {
   switch (modeId) {
     case 'ask':
-      return ['read', 'skill', 'todo', 'mode']
+    case 'quick_chat':
+      return ['read', 'browser', 'mcp', 'skill', 'subagent']
     case 'plan':
-      return ['read', 'edit', 'skill', 'todo', 'subtask', 'subagent', 'mode']
+    case 'planning':
+      return ['read', 'edit', 'browser', 'mcp', 'skill', 'todo', 'subagent', 'mode']
+    case 'orchestrator':
+      return ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode']
+    case 'worker':
+    case 'subagent':
+      return ['read', 'edit', 'execute', 'todo']
     case 'agent':
     default:
       return ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode']
@@ -81,11 +95,11 @@ export function groupsForMode(modeId: string): string[] | undefined {
 }
 
 export function sanitizeTaskApproval(
-  settings: TaskApprovalSettings,
+  settings: { autoApprovalEnabled: boolean; allowedPermissions: string[] },
   visibleIds: TaskPermissionId[],
 ): TaskApprovalSettings {
-  const visible = new Set(visibleIds)
-  const allowedPermissions = settings.allowedPermissions.filter(id => visible.has(id))
+  const visible = new Set<string>(visibleIds)
+  const allowedPermissions = settings.allowedPermissions.filter((id): id is TaskPermissionId => isTaskPermissionId(id) && visible.has(id))
   return {
     autoApprovalEnabled: settings.autoApprovalEnabled && allowedPermissions.length > 0,
     allowedPermissions,

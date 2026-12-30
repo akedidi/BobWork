@@ -140,10 +140,6 @@ impl RuntimeManager {
         }
     }
 
-    pub fn runtime_root(&self) -> &Path {
-        &self.runtime_root
-    }
-
     pub fn platform_id() -> String {
         let os = match std::env::consts::OS {
             "macos" => "darwin",
@@ -963,8 +959,7 @@ impl RuntimeManager {
         }
         if super::office_runtime::is_office_runtime(runtime_id) {
             let python = self.shared_python(db)?;
-            let root =
-                super::office_runtime::materialize(&self.runtime_root, runtime_id, &python)?;
+            let root = super::office_runtime::materialize(&self.runtime_root, runtime_id, &python)?;
             self.mark_shared_installed(db, runtime_id, &root)?;
             runtime = self
                 .get(db, runtime_id)?
@@ -1041,8 +1036,7 @@ impl RuntimeManager {
     ) -> AppResult<Vec<(String, String)>> {
         use crate::models::runtime::RuntimeStatus;
 
-        let attachment_caps =
-            super::office_runtime::capabilities_for_paths(attachment_paths);
+        let attachment_caps = super::office_runtime::capabilities_for_paths(attachment_paths);
         let mut pythonpaths = Vec::new();
         let mut shared_python = None;
 
@@ -1142,10 +1136,7 @@ impl RuntimeManager {
             return Ok(RuntimeHandle {
                 runtime_id: runtime.runtime_id,
                 runtime_type: runtime.runtime_type,
-                version: runtime
-                    .installed_version
-                    .clone()
-                    .unwrap_or(runtime.version),
+                version: runtime.installed_version.clone().unwrap_or(runtime.version),
                 capability: runtime.capabilities.first().cloned(),
                 executable: Some(install_path.to_string_lossy().into_owned()),
                 working_root: Some(working_root.to_string_lossy().into_owned()),
@@ -1392,7 +1383,8 @@ impl RuntimeManager {
         command
             .args(&process_args)
             .current_dir(&request.working_directory)
-            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", dirs::home_dir().unwrap_or_default());
@@ -1410,6 +1402,11 @@ impl RuntimeManager {
             }
             command.env(key, value);
         }
+        crate::services::process_tree::isolate(&mut command);
+        let child = command
+            .spawn()
+            .map_err(|error| AppError::Io(error.to_string()))?;
+        let mut process_guard = crate::services::process_tree::ProcessTreeGuard::for_child(&child);
         self.active_processes
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1420,7 +1417,7 @@ impl RuntimeManager {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(process_id.clone(), cancel);
         let result = tokio::select! {
-            result = tokio::time::timeout(request.timeout, command.output()) => Some(result),
+            result = tokio::time::timeout(request.timeout, child.wait_with_output()) => Some(result),
             _ = &mut cancelled => None,
         };
         self.active_processes
@@ -1441,7 +1438,11 @@ impl RuntimeManager {
             });
         };
         let output = match result {
-            Ok(result) => result.map_err(|error| AppError::Io(error.to_string()))?,
+            Ok(result) => {
+                let output = result.map_err(|error| AppError::Io(error.to_string()))?;
+                process_guard.disarm();
+                output
+            }
             Err(_) => {
                 return Ok(ControlledProcessOutput {
                     stdout: String::new(),
@@ -1685,12 +1686,7 @@ impl RuntimeManager {
                 "UPDATE runtime_registry SET status='installed',install_path=?1,version=?2,
                         installed_version=?2,updated_at=?3,error=NULL
                  WHERE runtime_id=?4",
-                params![
-                    python.to_string_lossy(),
-                    version,
-                    now,
-                    SHARED_PYTHON_ID
-                ],
+                params![python.to_string_lossy(), version, now, SHARED_PYTHON_ID],
             )?;
         } else {
             db.connection().execute(
@@ -1719,7 +1715,12 @@ impl RuntimeManager {
                 }
             }
         }
-        let _ = self.materialize_shared_diagram(db);
+        // Reconcile an existing diagram installation at startup; extraction is
+        // owned by the first consumer so opening the app does not unpack it.
+        let diagram = self.runtime_root.join("shared").join("diagram").join(SHARED_DIAGRAM_VERSION);
+        if diagram.join("runtime.json").is_file() {
+            self.mark_shared_installed(db, SHARED_DIAGRAM_ID, &diagram)?;
+        }
         Ok(())
     }
 
@@ -1795,19 +1796,30 @@ impl RuntimeManager {
                     continue;
                 }
             }
-            let current_bob_path = runtime.install_path.as_deref().map(Path::new).and_then(|path| {
-                if !path.is_dir() {
-                    return None;
-                }
-                read_valid_external_marker(&runtime.runtime_id, path).map(|_| path.to_path_buf())
-            });
-            let current_system_binary = runtime.install_path.as_deref().map(Path::new).and_then(|path| {
-                if path.is_file() && path.exists() {
-                    Some(path.to_path_buf())
-                } else {
-                    None
-                }
-            });
+            let current_bob_path =
+                runtime
+                    .install_path
+                    .as_deref()
+                    .map(Path::new)
+                    .and_then(|path| {
+                        if !path.is_dir() {
+                            return None;
+                        }
+                        read_valid_external_marker(&runtime.runtime_id, path)
+                            .map(|_| path.to_path_buf())
+                    });
+            let current_system_binary =
+                runtime
+                    .install_path
+                    .as_deref()
+                    .map(Path::new)
+                    .and_then(|path| {
+                        if path.is_file() && path.exists() {
+                            Some(path.to_path_buf())
+                        } else {
+                            None
+                        }
+                    });
             if runtime.status == RuntimeStatus::Installed
                 && current_bob_path.is_none()
                 && current_system_binary.is_none()
@@ -2600,57 +2612,6 @@ fn codegraph_runtime_manifest() -> RuntimeManifest {
     }
 }
 
-fn detect_shared_python_packages(executable: &Path) -> AppResult<Vec<RuntimePackage>> {
-    const CANDIDATES: &[&str] = &[
-        "numpy",
-        "pandas",
-        "polars",
-        "scipy",
-        "duckdb",
-        "pyarrow",
-        "openpyxl",
-        "python-pptx",
-        "weasyprint",
-    ];
-    let script = r#"
-import importlib.metadata as metadata
-import json
-
-names = ["numpy", "pandas", "polars", "scipy", "duckdb", "pyarrow", "openpyxl", "python-pptx", "weasyprint"]
-found = []
-for name in names:
-    try:
-        found.append({"name": name, "version": metadata.version(name), "source": "host"})
-    except metadata.PackageNotFoundError:
-        pass
-print(json.dumps(found))
-"#;
-    let output = std::process::Command::new(executable)
-        .args(["-s", "-c", script])
-        .env_remove("PYTHONPATH")
-        .env_remove("PYTHONHOME")
-        .output()?;
-    if !output.status.success() {
-        return Err(AppError::ValidationFailed(format!(
-            "Could not inventory Shared Python packages: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let packages: Vec<RuntimePackage> =
-        serde_json::from_slice(&output.stdout).map_err(|error| {
-            AppError::ValidationFailed(format!("Invalid Shared Python inventory: {error}"))
-        })?;
-    if packages
-        .iter()
-        .any(|package| !CANDIDATES.contains(&package.name.as_str()))
-    {
-        return Err(AppError::Security(
-            "Shared Python inventory returned an undeclared package".into(),
-        ));
-    }
-    Ok(packages)
-}
-
 pub fn shared_capabilities(manifest: &Value) -> Vec<String> {
     let mut values = manifest
         .get("sharedCapabilities")
@@ -2729,7 +2690,10 @@ fn catalog_bindings_from_resources(manifest: &Value) -> Vec<Value> {
         else {
             continue;
         };
-        if matches!(command, "python3" | "python" | "node" | "sh" | "bash" | "zsh") {
+        if matches!(
+            command,
+            "python3" | "python" | "node" | "sh" | "bash" | "zsh"
+        ) {
             continue;
         }
         if let Some(entry) = super::cli_runtime_catalog::catalog_entries()
@@ -3780,7 +3744,10 @@ mod tests {
         let runtime = manager.get(&db, "external.gcloud-cli").unwrap().unwrap();
         assert_eq!(runtime.status, RuntimeStatus::Installed);
         assert!(!runtime.removable);
-        assert!(runtime.install_path.as_deref().is_some_and(|path| path.contains("gcloud")));
+        assert!(runtime
+            .install_path
+            .as_deref()
+            .is_some_and(|path| path.contains("gcloud")));
     }
 
     #[test]
@@ -3799,8 +3766,11 @@ mod tests {
             .join("runtimes/external/qiskit")
             .join(safe_version_segment(&manifest.version));
         fs::create_dir_all(installed.join("python/qiskit")).unwrap();
-        fs::write(installed.join("python/qiskit/__init__.py"), b"__version__ = '2.5.2'\n")
-            .unwrap();
+        fs::write(
+            installed.join("python/qiskit/__init__.py"),
+            b"__version__ = '2.5.2'\n",
+        )
+        .unwrap();
         fs::write(
             installed.join("runtime.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -3905,7 +3875,7 @@ mod tests {
             .path()
             .join("runtimes/external/qiskit")
             .join(safe_version_segment(&manifest.version));
-        fs::create_dir_all(&installed).unwrap();
+        fs::create_dir_all(installed.join("python")).unwrap();
         fs::write(
             installed.join("runtime.json"),
             serde_json::to_vec(&serde_json::json!({
@@ -3993,7 +3963,8 @@ mod tests {
         let manifest = qiskit_runtime_manifest();
         let runtime_parent = root.path().join("runtimes/external/qiskit");
         let final_path = runtime_parent.join(safe_version_segment(&manifest.version));
-        fs::create_dir_all(&final_path).unwrap();
+        fs::create_dir_all(final_path.join("python")).unwrap();
+        fs::write(final_path.join("runtime.json"), serde_json::to_vec(&serde_json::json!({"runtimeId":manifest.id,"version":manifest.version,"managedBy":BOB_RUNTIME_OWNER,"pythonMode":"shared"})).unwrap()).unwrap();
         fs::write(final_path.join("working"), b"previous").unwrap();
         manager
             .upsert_manifest(
@@ -4164,9 +4135,10 @@ mod tests {
             b"VALUE = 'runtime-manager'\n",
         )
         .unwrap();
+        fs::write(installed.join("runtime.json"), serde_json::to_vec(&serde_json::json!({"runtimeId":"external.qiskit","version":"test","managedBy":BOB_RUNTIME_OWNER,"pythonMode":"shared"})).unwrap()).unwrap();
         db.connection()
             .execute(
-                "UPDATE runtime_registry SET status='installed',install_path=?1,python_mode='shared'
+                "UPDATE runtime_registry SET status='installed',install_path=?1,installed_version='test',python_mode='shared'
                  WHERE runtime_id='external.qiskit'",
                 params![installed.to_string_lossy()],
             )

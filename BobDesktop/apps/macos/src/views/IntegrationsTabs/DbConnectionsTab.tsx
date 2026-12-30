@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { DbConnection, DbConnectionConfig, DbEngine, SaveDbConnectionInput } from '@bob-work/shared-types'
 import { ConnectionOkPastille, ConnectionTestBadge } from '../../components/Integrations/ConnectionTestBadge'
@@ -21,6 +21,7 @@ const emptyForm = (): DbForm => ({
 })
 
 export function DbConnectionsTab({
+  preset,
   connections,
   testBusy,
   testConnection,
@@ -29,6 +30,7 @@ export function DbConnectionsTab({
   toggle,
   remove,
 }: {
+  preset?: { name: string; engine: 'sqlite'; filePath: string } | null
   connections: DbConnection[]
   testBusy: string | null
   testConnection: (id: string, name: string) => Promise<void>
@@ -42,6 +44,10 @@ export function DbConnectionsTab({
   const [form, setForm] = useState<DbForm>(emptyForm())
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (preset) setForm({ name: preset.name, engine: 'sqlite', config: { filePath: preset.filePath }, secret: '', enabled: true })
+  }, [preset])
 
   const setEngine = (engine: DbEngine) => {
     setForm(current => ({

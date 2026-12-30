@@ -1,3 +1,4 @@
+import { BobSessionMetrics, BobSessionClosure, BobCompactionPolicy } from '../BobSessionMetrics'
 import { PdfViewer } from '../PdfViewer/PdfViewer'
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type WheelEvent } from 'react'
 import { convertFileSrc } from '@tauri-apps/api/core'
@@ -11,6 +12,7 @@ import { isLocalDevelopmentBrowserUrl, isTrustedEmbeddedBrowserUrl, normalizeBro
 import { FittedHtmlFrame, openHtmlPreviewExternally } from '../FittedHtmlFrame'
 import { localizeActivityTitle } from '../../lib/activityLabels'
 import { useT } from '../../i18n'
+import { useAppStore } from '../../stores/appStore'
 
 function safeFileSrc(path: string) {
   try {
@@ -37,21 +39,23 @@ export interface PreviewRequest {
 
 interface PanelTab {
   id: string
-  kind: 'activity' | 'file' | 'web'
+  kind: 'activity' | 'files' | 'file' | 'web'
   title: string
   target?: string
   revision: number
 }
+
+export type PanelResource = Pick<TaskDetail['inputs'][number], 'id' | 'name' | 'pathOrUrl' | 'ioType'>
 
 const PANEL_MIN_WIDTH = 320
 const PANEL_EDGE_GUTTER = 120
 const PANEL_KEYBOARD_STEP = 32
 
 function panelWidthBounds(panel: HTMLElement) {
-  const containerWidth = panel.parentElement?.getBoundingClientRect().width || window.innerWidth
+  const containerWidth = (panel.closest('.chat-workspace-content') ?? panel.parentElement)?.getBoundingClientRect().width || window.innerWidth
   return {
     min: Math.min(PANEL_MIN_WIDTH, Math.max(240, containerWidth - PANEL_EDGE_GUTTER)),
-    max: Math.max(PANEL_MIN_WIDTH, containerWidth - PANEL_EDGE_GUTTER),
+    max: Math.max(PANEL_MIN_WIDTH, containerWidth - (containerWidth >= 1000 && panel.classList.contains('workspace-panel--chat') ? 560 : PANEL_EDGE_GUTTER)),
   }
 }
 
@@ -60,22 +64,35 @@ function clampPanelWidth(panel: HTMLElement, width: number) {
   return Math.min(bounds.max, Math.max(bounds.min, width))
 }
 
-export default function WorkspacePanel({ detail, live, running, request, onClose, variant = 'chat' }: {
+export default function WorkspacePanel({ detail, live, running, request, onClose, sectionRequest, resources = [], historyActivities = [], onSectionChange, variant = 'chat' }: {
+  sectionRequest?: { id: number; tab: 'activity' | 'files' }
+  resources?: PanelResource[]
+  historyActivities?: PanelActivity[]
+  onSectionChange?: (tab: 'activity' | 'files') => void
   detail: TaskDetail | null
   live: PanelActivity[]
   running: boolean
   request?: PreviewRequest | null
   onClose: () => void
-  /** `preview` hides the Activité tab (artifact gallery / standalone). */
+  /** `preview` hides the Activity tab (artifact gallery / standalone). */
   variant?: 'chat' | 'preview'
 }) {
+  const t = useT()
   const [tabs, setTabs] = useState<PanelTab[]>(() =>
     variant === 'preview'
       ? []
-      : [{ id: 'activity', kind: 'activity', title: 'Activité', revision: 0 }],
+      : [{ id: 'activity', kind: 'activity', title: 'activity', revision: 0 }, { id: 'files', kind: 'files', title: 'files', revision: 0 }],
   )
   const [activeId, setActiveId] = useState(variant === 'preview' ? '' : 'activity')
-  const [panelWidth, setPanelWidth] = useState<number | null>(null)
+  const [panelWidth, setPanelWidth] = useState<number | null>(() => variant === 'chat' ? useAppStore.getState().inspectorWidth : null)
+  useEffect(() => {
+    if (sectionRequest) setActiveId(sectionRequest.tab)
+  }, [sectionRequest?.id])
+  useEffect(() => {
+    if (variant !== 'chat' || panelWidth === null) return
+    const timer = setTimeout(() => useAppStore.getState().setInspectorWidth(panelWidth), 250)
+    return () => clearTimeout(timer)
+  }, [panelWidth, variant])
   const handledRequestId = useRef<string | null>(null)
   const resizeDrag = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null)
 
@@ -117,8 +134,10 @@ export default function WorkspacePanel({ detail, live, running, request, onClose
   }, [request?.id])
 
   const active = tabs.find(tab => tab.id === activeId) ?? tabs[0]
+  useEffect(() => { if (active) onSectionChange?.(active.kind === 'activity' ? 'activity' : 'files') }, [active?.kind, onSectionChange])
+  const allResources = useMemo(() => Array.from(new Map([...(detail?.inputs ?? []), ...(detail?.outputs ?? []), ...resources].filter(item => item.pathOrUrl).map(item => [item.pathOrUrl, item])).values()), [detail, resources])
   const closeTab = (id: string) => {
-    if (id === 'activity') return
+    if (id === 'activity' || id === 'files') return
     setTabs(current => {
       const index = current.findIndex(tab => tab.id === id)
       const next = current.filter(tab => tab.id !== id)
@@ -130,18 +149,18 @@ export default function WorkspacePanel({ detail, live, running, request, onClose
 
   return <aside
     className={`workspace-panel workspace-panel--${variant}${panelWidth === null ? '' : ' is-resized'}`}
-    aria-label="Aperçus et activité"
+    aria-label={t('workspace.previewsAndActivity')}
     style={panelWidth === null ? undefined : { width: panelWidth }}
   >
     <div
       className="workspace-panel-resizer"
       role="separator"
-      aria-label="Redimensionner l’aperçu"
+      aria-label={t('workspace.resizePreview')}
       aria-orientation="vertical"
       aria-valuemin={PANEL_MIN_WIDTH}
       aria-valuenow={panelWidth ?? undefined}
       tabIndex={0}
-      title="Faire glisser pour redimensionner · double-cliquer pour réinitialiser"
+      title={t('workspace.resizeHint')}
       onDoubleClick={() => setPanelWidth(null)}
       onPointerDown={event => {
         if (event.button !== 0) return
@@ -199,35 +218,36 @@ export default function WorkspacePanel({ detail, live, running, request, onClose
           }
         }} title={tab.target || tab.title}>
           <span className="workspace-tab-glyph" aria-hidden="true">{tab.kind === 'activity' ? '◌' : tab.kind === 'web' ? '◎' : fileGlyph(tab.title)}</span>
-          <span className="workspace-tab-label">{tab.title}</span>
-          {(tab.id !== 'activity' || variant === 'preview') && (
+          <span className="workspace-tab-label">{tab.kind === 'activity' ? t('workspace.activity') : tab.kind === 'files' ? t('workspace.files') : tab.title}</span>
+          {(!['activity', 'files'].includes(tab.id) || variant === 'preview') && (
             <button
               type="button"
               className="workspace-tab-close"
-              aria-label={`Fermer ${tab.title}`}
+              aria-label={t('workspace.closeTab', { title: tab.title === 'activity' ? t('workspace.activity') : tab.title })}
               onClick={event => { event.stopPropagation(); closeTab(tab.id) }}
             >×</button>
           )}
         </div>)}
       </div>
       <div className="workspace-panel-actions">
-        <button type="button" className="workspace-tool-btn" title="Prévisualiser un fichier" aria-label="Prévisualiser un fichier" onClick={async () => {
+        <button type="button" className="workspace-tool-btn" title={t('workspace.previewFile')} aria-label={t('workspace.previewFile')} onClick={async () => {
           const selected = await chooseFile({ multiple: false, directory: false })
           if (typeof selected === 'string') openTarget(selected)
         }}>
           <PanelIcon kind="file" />
         </button>
-        <button type="button" className="workspace-tool-btn" title="Nouvel onglet Web" aria-label="Nouvel onglet Web" onClick={() => openTarget('about:blank', 'Nouvel onglet', 'web')}>
+        <button type="button" className="workspace-tool-btn" title={t('workspace.newWebTab')} aria-label={t('workspace.newWebTab')} onClick={() => openTarget('about:blank', t('workspace.newTabTitle'), 'web')}>
           <PanelIcon kind="plus" />
         </button>
-        <button type="button" className="workspace-tool-btn workspace-tool-btn--close" title="Fermer le panneau" aria-label="Fermer le panneau" onClick={onClose}>
+        <button type="button" className="workspace-tool-btn workspace-tool-btn--close" title={t('workspace.closePanel')} aria-label={t('workspace.closePanel')} onClick={onClose}>
           <PanelIcon kind="close" />
         </button>
       </div>
     </header>
 
-    {!active ? <div className="workspace-panel-body"><EmptyPreview title="Aucun aperçu" text="Sélectionnez un document pour l’afficher ici." /></div>
-      : active.kind === 'activity' ? <ActivityView detail={detail} live={live} running={running} onOpen={openTarget} />
+    {!active ? <div className="workspace-panel-body"><EmptyPreview title={t('workspace.emptyPreviewTitle')} text={t('workspace.emptyPreviewText')} /></div>
+      : active.kind === 'files' ? <div className="workspace-panel-body">{allResources.length ? <ResourceSection title={t('workspace.files')} items={allResources} onOpen={openTarget} /> : <EmptyPreview title={t('workspace.emptyFilesTitle')} text={t('workspace.emptyFilesText')} />}</div>
+      : active.kind === 'activity' ? <ActivityView detail={detail} live={detail?.events.length || live.length ? live : historyActivities} running={running} onOpen={openTarget} />
         : active.kind === 'web' ? <BrowserView tab={active} onUpdate={update => updateTab(active.id, update)} />
           : <FileView tab={active} onOpen={openTarget} onRefresh={() => updateTab(active.id, { revision: active.revision + 1 })} />}
   </aside>
@@ -264,10 +284,10 @@ function ActivityView({ detail, live, running, onOpen }: {
   }
   const subagents = events.filter(isSubagentEvent)
   return <div className="workspace-panel-body activity-view">
-    <div className="workspace-panel-title"><strong>Activité de Bob</strong>{running && <span className="task-spinner" />}</div>
+    <div className="workspace-panel-title"><strong>{t('workspace.bobActivity')}</strong>{running && <span className="task-spinner" />}</div>
     {subagents.length > 0 && (
-      <section className="subagent-timeline" aria-label="Sous-agents">
-        <strong>Sous-agents</strong>
+      <section className="subagent-timeline" aria-label={t('workspace.subagents')}>
+        <strong>{t('workspace.subagentsHeading')}</strong>
         <ul>
           {subagents.map((event, index) => (
             <li key={`subagent-${index}`} className={activityState(event.eventType)}>
@@ -278,7 +298,7 @@ function ActivityView({ detail, live, running, onOpen }: {
         </ul>
       </section>
     )}
-    {events.length === 0 && <EmptyPreview title="Aucune activité" text="Les étapes, outils, sources, fichiers et sous-agents de Bob apparaîtront ici." />}
+    {events.length === 0 && <EmptyPreview title={t('workspace.emptyActivityTitle')} text={t('workspace.emptyActivityText')} />}
     <div className="activity-timeline">{events.map((event, index) => <div
       key={`${event.eventType}-${index}`}
       className={`activity-item ${activityState(event.eventType)}`}
@@ -286,18 +306,21 @@ function ActivityView({ detail, live, running, onOpen }: {
     >
       <span className="activity-node" />
       <div><strong>{labelFor(event)}</strong>
-        {event.content && <p>{event.content}</p>}
+        {event.eventType === 'compaction_policy' && <BobCompactionPolicy payload={event.payload} />}
+        {event.eventType === 'session_metrics' && <BobSessionMetrics payload={event.payload} />}
+        {event.eventType === 'session_closed' && <BobSessionClosure payload={event.payload} />}
+        {event.content && (event.eventType === 'file_diff' ? <pre className="approval-code">{event.content}</pre> : <p>{event.content}</p>)}
       </div>
     </div>)}</div>
-    {!!detail?.inputs.length && <ResourceSection title="Entrées" items={detail.inputs} onOpen={onOpen} />}
-    {!!detail?.outputs.length && <ResourceSection title="Sorties et sources" items={detail.outputs} onOpen={onOpen} />}
-    <p className="workspace-disclaimer">Événements explicitement fournis par Bob Shell, jamais une chaîne de pensée privée.</p>
+    {!!detail?.inputs.length && <ResourceSection title={t('workspace.inputs')} items={detail.inputs} onOpen={onOpen} />}
+    {!!detail?.outputs.length && <ResourceSection title={t('workspace.outputsAndSources')} items={detail.outputs} onOpen={onOpen} />}
+    <p className="workspace-disclaimer">{t('workspace.activityDisclaimer')}</p>
   </div>
 }
 
 function ResourceSection({ title, items, onOpen }: {
   title: string
-  items: TaskDetail['inputs']
+  items: PanelResource[]
   onOpen: (target: string, title?: string, kind?: 'file' | 'web') => void
 }) {
   return <section className="resource-section"><strong>{title}</strong>{items.map(item => {
@@ -314,6 +337,7 @@ function FileView({ tab, onOpen, onRefresh }: {
   onOpen: (target: string, title?: string, kind?: 'file' | 'web') => void
   onRefresh: () => void
 }) {
+  const t = useT()
   const [preview, setPreview] = useState<FilePreview | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -321,7 +345,7 @@ function FileView({ tab, onOpen, onRefresh }: {
   useEffect(() => {
     if (!tab.target) return
     setLoading(true); setError(''); setZoom(1)
-    prepareFilePreview(tab.target).then(setPreview).catch(value => setError(errorMessage(value, 'Impossible de préparer l’aperçu.'))).finally(() => setLoading(false))
+    prepareFilePreview(tab.target).then(setPreview).catch(value => setError(errorMessage(value, t('workspace.preparePreviewFailed')))).finally(() => setLoading(false))
   }, [tab.target, tab.revision])
 
   const canZoom = preview ? isZoomablePreview(preview.kind) : false
@@ -335,17 +359,17 @@ function FileView({ tab, onOpen, onRefresh }: {
 
   return <div className="workspace-file-view">
     <div className="workspace-toolbar">
-      <button type="button" className="workspace-tool-btn" onClick={onRefresh} title="Actualiser" aria-label="Actualiser">
+      <button type="button" className="workspace-tool-btn" onClick={onRefresh} title={t('workspace.refresh')} aria-label={t('workspace.refresh')}>
         <PanelIcon kind="refresh" />
       </button>
       <div className="workspace-location" title={tab.target}>{shortPath(tab.target ?? '')}</div>
       {canZoom && (
-        <div className="preview-zoom-controls" role="group" aria-label="Zoom de l’aperçu" title="Cmd + molette pour zoomer">
+        <div className="preview-zoom-controls" role="group" aria-label={t('workspace.zoomGroup')} title={t('workspace.zoomHint')}>
           <button
             type="button"
             className="workspace-tool-btn"
-            title="Dézoomer"
-            aria-label="Dézoomer"
+            title={t('workspace.zoomOut')}
+            aria-label={t('workspace.zoomOut')}
             disabled={zoom <= PREVIEW_ZOOM_MIN}
             onClick={() => setZoom(value => clampPreviewZoom(value - PREVIEW_ZOOM_STEP))}
           >
@@ -354,8 +378,8 @@ function FileView({ tab, onOpen, onRefresh }: {
           <button
             type="button"
             className="preview-zoom-label"
-            title="Réinitialiser le zoom"
-            aria-label={`Zoom ${zoomPercent} %, réinitialiser`}
+            title={t('workspace.zoomReset')}
+            aria-label={t('workspace.zoomResetAria', { percent: zoomPercent })}
             onClick={() => setZoom(1)}
           >
             {zoomPercent}%
@@ -363,8 +387,8 @@ function FileView({ tab, onOpen, onRefresh }: {
           <button
             type="button"
             className="workspace-tool-btn"
-            title="Zoomer"
-            aria-label="Zoomer"
+            title={t('workspace.zoomIn')}
+            aria-label={t('workspace.zoomIn')}
             disabled={zoom >= PREVIEW_ZOOM_MAX}
             onClick={() => setZoom(value => clampPreviewZoom(value + PREVIEW_ZOOM_STEP))}
           >
@@ -375,8 +399,8 @@ function FileView({ tab, onOpen, onRefresh }: {
       <button
         type="button"
         className="workspace-action-btn"
-        onClick={() => tab.target && void revealInFileManager(tab.target).catch(error => setError(errorMessage(error, 'Impossible d’afficher dans le Finder.')))}
-        title="Afficher dans le Finder"
+        onClick={() => tab.target && void revealInFileManager(tab.target).catch(error => setError(errorMessage(error, t('workspace.revealFailed'))))}
+        title={t('workspace.showInFinder')}
       >
         <PanelIcon kind="finder" />
         <span>Finder</span>
@@ -384,14 +408,14 @@ function FileView({ tab, onOpen, onRefresh }: {
       <button
         type="button"
         className="workspace-action-btn workspace-action-btn--accent"
-        onClick={() => void openExternally().catch(error => setError(errorMessage(error, 'Impossible d’ouvrir le fichier.')))}
-        title="Ouvrir dans l’application par défaut"
+        onClick={() => void openExternally().catch(error => setError(errorMessage(error, t('workspace.openFileFailed'))))}
+        title={t('workspace.openInDefaultApp')}
       >
         <PanelIcon kind="external" />
-        <span>Ouvrir</span>
+        <span>{t('workspace.open')}</span>
       </button>
     </div>
-    {loading ? <EmptyPreview loading title="Préparation de l’aperçu…" /> : error ? <EmptyPreview title="Aperçu indisponible" text={error} action={() => tab.target && openPreviewResource(tab.target)} actionLabel="Ouvrir le fichier" />
+    {loading ? <EmptyPreview loading title={t('workspace.preparingPreview')} /> : error ? <EmptyPreview title={t('workspace.previewUnavailable')} text={error} action={() => tab.target && openPreviewResource(tab.target)} actionLabel={t('workspace.openFile')} />
       : preview && <PreviewContent preview={preview} zoom={zoom} onZoomChange={setZoom} onOpen={onOpen} />}
   </div>
 }
@@ -424,6 +448,7 @@ function PreviewContent({
   onZoomChange: (zoom: number) => void
   onOpen: (target: string, title?: string) => void
 }) {
+  const t = useT()
   const htmlPages = useMemo(() => {
     const fromList = (preview.previewPaths ?? []).filter(isHtmlPreviewPath)
     if (fromList.length) return fromList
@@ -496,10 +521,10 @@ function PreviewContent({
       <strong>{preview.name}</strong>
       <span>
         {preview.kind === 'directory'
-          ? `${preview.entries.length} élément(s)`
+          ? t('workspace.itemsCount', { count: preview.entries.length })
           : formatBytes(preview.size)}
-        {htmlPages.length ? ' · Aperçu local Bob Work' : preview.quickLook ? ' · Quick Look macOS' : ''}
-        {canPaginate ? ` · ${pageCount} ${pageUnit === 'slide' ? 'slides' : 'pages'}` : ''}
+        {htmlPages.length ? t('workspace.localPreview') : preview.quickLook ? t('workspace.quickLook') : ''}
+        {canPaginate ? ` · ${pageCount} ${pageUnit === 'slide' ? t('workspace.slidesWord') : t('workspace.pagesWord')}` : ''}
       </span>
     </div>
   )
@@ -545,13 +570,13 @@ function PreviewContent({
       />
     )
   } else if (preview.kind === 'image' || (preview.kind === 'office' && rasterSource)) {
-    body = <img src={rasterSource} alt={`Aperçu de ${preview.name} — ${pageLabel} ${safePage}`} />
+    body = <img src={rasterSource} alt={t('workspace.previewOf', { name: preview.name, page: pageLabel, num: safePage })} />
   } else if (preview.kind === 'markdown') {
     body = <div className="markdown-preview"><ReactMarkdown remarkPlugins={[remarkGfm]}>{preview.content ?? ''}</ReactMarkdown></div>
   } else if (preview.kind === 'text') {
     body = <pre className="text-preview">{preview.content}</pre>
   } else {
-    return <EmptyPreview title={preview.name} text="Ce format n’a pas de rendu Quick Look disponible. Vous pouvez l’ouvrir dans son application macOS." action={() => openPreviewResource(preview.path)} actionLabel="Ouvrir le fichier" />
+    return <EmptyPreview title={preview.name} text={t('workspace.noQuickLook')} action={() => openPreviewResource(preview.path)} actionLabel={t('workspace.openFile')} />
   }
 
   const shellClass = htmlSource || pdfSourcePath || preview.kind === 'pdf' || preview.kind === 'html'
@@ -564,13 +589,13 @@ function PreviewContent({
     <div className={shellClass} onWheel={onWheel}>
       {meta}
       {canPaginate && (
-        <div className="preview-page-controls" role="navigation" aria-label={`Navigation ${pageUnit === 'slide' ? 'des slides' : 'des pages'}`}>
+        <div className="preview-page-controls" role="navigation" aria-label={t('workspace.pageNav', { unit: pageUnit === 'slide' ? t('workspace.slides') : t('workspace.pages') })}>
           <button
             type="button"
             className="workspace-tool-btn"
             disabled={safePage <= 1}
-            aria-label={`${pageLabel} précédente`}
-            title={`${pageLabel} précédente`}
+            aria-label={t('workspace.pagePrev', { page: pageLabel })}
+            title={t('workspace.pagePrev', { page: pageLabel })}
             onClick={() => setPage(value => Math.max(1, value - 1))}
           >
             ‹
@@ -582,8 +607,8 @@ function PreviewContent({
             type="button"
             className="workspace-tool-btn"
             disabled={safePage >= pageCount}
-            aria-label={`${pageLabel} suivante`}
-            title={`${pageLabel} suivante`}
+            aria-label={t('workspace.pageNext', { page: pageLabel })}
+            title={t('workspace.pageNext', { page: pageLabel })}
             onClick={() => setPage(value => Math.min(pageCount, value + 1))}
           >
             ›
@@ -606,6 +631,7 @@ function PreviewContent({
 }
 
 function BrowserView({ tab, onUpdate }: { tab: PanelTab; onUpdate: (update: Partial<PanelTab>) => void }) {
+  const t = useT()
   const [address, setAddress] = useState(tab.target ?? '')
   useEffect(() => setAddress(tab.target ?? ''), [tab.target])
   const navigate = () => {
@@ -618,19 +644,19 @@ function BrowserView({ tab, onUpdate }: { tab: PanelTab; onUpdate: (update: Part
   const canOpenExternally = normalizedTarget !== 'about:blank'
   return <div className="workspace-browser">
     <div className="workspace-toolbar browser-toolbar">
-      <button type="button" className="workspace-tool-btn" onClick={() => onUpdate({ revision: tab.revision + 1 })} title="Recharger" aria-label="Recharger">
+      <button type="button" className="workspace-tool-btn" onClick={() => onUpdate({ revision: tab.revision + 1 })} title={t('workspace.refresh')} aria-label={t('workspace.refresh')}>
         <PanelIcon kind="refresh" />
       </button>
-      <input value={address} onChange={event => setAddress(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') navigate() }} aria-label="Adresse Web" />
+      <input value={address} onChange={event => setAddress(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') navigate() }} aria-label={t('workspace.webAddress')} />
       <button
         type="button"
         className="workspace-action-btn"
         disabled={!canOpenExternally}
         onClick={() => canOpenExternally && openPreviewResource(normalizedTarget)}
-        title="Ouvrir dans le navigateur par défaut"
+        title={t('workspace.openInBrowser')}
       >
         <PanelIcon kind="external" />
-        <span>Navigateur</span>
+        <span>{t('workspace.browser')}</span>
       </button>
     </div>
     <div className="browser-frame-wrap">
@@ -646,12 +672,12 @@ function BrowserView({ tab, onUpdate }: { tab: PanelTab; onUpdate: (update: Part
         />
       ) : (
         <div className="workspace-empty">
-          <strong>Ouverture externe requise</strong>
-          <p>Pour protéger vos fichiers et sessions, Bob Work n’intègre que quelques sites de documentation approuvés. Ouvrez cette adresse dans votre navigateur.</p>
+          <strong>{t('workspace.externalRequired')}</strong>
+          <p>{t('workspace.externalRequiredText')}</p>
         </div>
       )}
     </div>
-    <div className="browser-hint">Les pages localhost sont autorisées pour le développement. Les connexions et domaines externes non approuvés restent dans votre navigateur par défaut.</div>
+    <div className="browser-hint">{t('workspace.browserHint')}</div>
   </div>
 }
 
@@ -677,7 +703,7 @@ function EmptyPreview({ title, text, loading, action, actionLabel }: { title: st
   return <div className="empty-preview">{loading ? <span className="task-spinner" /> : <span className="empty-preview-icon">◇</span>}<strong>{title}</strong>{text && <p>{text}</p>}{action && <button className="secondary-btn" onClick={action}>{actionLabel}</button>}</div>
 }
 
-function resourceName(target: string) { try { return decodeURIComponent(new URL(target).hostname) } catch { return target.split('/').filter(Boolean).pop() || 'Aperçu' } }
+function resourceName(target: string, fallback = 'Preview') { try { return decodeURIComponent(new URL(target).hostname) } catch { return target.split('/').filter(Boolean).pop() || fallback } }
 function hostname(target: string) { try { return new URL(target).hostname } catch { return 'Web' } }
 function fileGlyph(name: string) { const ext = name.split('.').pop()?.toLowerCase(); return ext === 'docx' || ext === 'doc' ? 'W' : ext === 'pptx' || ext === 'ppt' ? 'P' : ext === 'xlsx' || ext === 'xls' || ext === 'csv' ? 'X' : ext === 'one' ? 'N' : ext === 'pdf' ? 'PDF' : '◇' }
 function formatBytes(value: number) { if (!value) return '0 octet'; const units = ['octets', 'Ko', 'Mo', 'Go']; const index = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1); return `${(value / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}` }

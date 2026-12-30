@@ -3,6 +3,26 @@ import type { MessageKey } from '../i18n/translate'
 type Translate = (key: MessageKey, params?: Record<string, string | number>) => string
 
 const TYPE_KEYS: Record<string, MessageKey> = {
+  compaction_policy: 'chat.activity.compactionPolicy',
+  session_resumed: 'chat.activity.sessionResumed',
+  session_closing: 'chat.activity.sessionClosing',
+  session_closed: 'chat.activity.sessionClosed',
+  session_metrics: 'chat.activity.sessionMetrics',
+  compaction_started: 'chat.activity.compactionStarted',
+  compaction_completed: 'chat.activity.compactionCompleted',
+  compaction_failed: 'chat.activity.compactionFailed',
+
+  transport_ready: 'chat.activity.acpSession',
+  transport_notice: 'chat.activity.acpSession',
+  session_started: 'chat.activity.acpSession',
+  current_mode_update: 'chat.activity.modeChanged',
+  config_option_update: 'chat.activity.acpSession',
+  available_commands_update: 'chat.activity.commandsUpdated',
+  session_info_update: 'chat.activity.acpSession',
+  file_diff: 'chat.activity.fileChanges',
+  plan_updated: 'chat.activity.planUpdated',
+  protection_finished: 'chat.activity.protectionStatus',
+  protection_error: 'chat.activity.protectionBlocked',
   analysis: 'chat.activity.analysis',
   tool_started: 'chat.activity.toolStarted',
   tool_finished: 'chat.activity.toolFinished',
@@ -23,6 +43,16 @@ const TYPE_KEYS: Record<string, MessageKey> = {
 }
 
 const EXACT_TITLE_KEYS: Record<string, MessageKey> = {
+  'Native compaction policy': 'chat.activity.compactionPolicy',
+  'Closing Bob session': 'chat.activity.sessionClosing',
+  'Bob session closed': 'chat.activity.sessionClosed',
+  'Bob session measurements': 'chat.activity.sessionMetrics',
+  'Native compaction started': 'chat.activity.compactionStarted',
+  'Native compaction completed': 'chat.activity.compactionCompleted',
+  'Native compaction failed': 'chat.activity.compactionFailed',
+
+  'Execution protections': 'chat.activity.protectionStatus',
+  'Command blocked': 'chat.activity.protectionBlocked',
   'Analysis in progress': 'chat.activity.analysisInProgress',
   'Analysis': 'chat.activity.analysis',
   'Tool started': 'chat.activity.toolStarted',
@@ -49,6 +79,10 @@ const EXACT_TITLE_KEYS: Record<string, MessageKey> = {
   'Delegating to subagent': 'chat.activity.delegatingSubagent',
   'Subagent finished': 'chat.activity.subagentFinished',
   'Subagent failed': 'chat.activity.subagentFailed',
+  'Orchestration in progress': 'chat.activity.orchestrationInProgress',
+  'Plan in progress': 'chat.activity.planInProgress',
+  'Request in progress': 'chat.activity.requestInProgress',
+  'ICA · Agno': 'chat.activity.requestInProgress',
   'Analyse en cours': 'chat.activity.analysisInProgress',
   'Analyse': 'chat.activity.analysis',
   'Outil démarré': 'chat.activity.toolStarted',
@@ -76,6 +110,23 @@ const EXACT_TITLE_KEYS: Record<string, MessageKey> = {
   'Délégation à un sous-agent': 'chat.activity.delegatingSubagent',
   'Sous-agent terminé': 'chat.activity.subagentFinished',
   'Sous-agent en échec': 'chat.activity.subagentFailed',
+}
+
+const TOOL_ACTION_KEYS: Record<string, MessageKey> = {
+  manage_moves: 'moves.activity',
+  calculate: 'moves.calculating',
+  read_file: 'chat.activity.readingFile',
+  list_dir: 'chat.activity.browsingFiles',
+  glob: 'chat.activity.findingFiles',
+  grep: 'chat.activity.searchingFiles',
+  write_file: 'chat.activity.writingFile',
+  edit_file: 'chat.activity.editingFile',
+  run_command: 'chat.activity.runningCommand',
+  todo_write: 'chat.activity.planUpdating',
+  web_fetch: 'chat.activity.readingWeb',
+  list_mcp_tools: 'chat.activity.loadingIntegrations',
+  list_skills: 'chat.activity.loadingSkills',
+  load_skill: 'chat.activity.loadingSkill',
 }
 
 const TITLE_PATTERNS: Array<{ re: RegExp; key: MessageKey; group?: number }> = [
@@ -118,9 +169,21 @@ export function activityTypeLabel(t: Translate, type: string): string {
 
 export function localizeActivityTitle(
   t: Translate,
-  event: { title?: string | null; toolName?: string | null; eventType: string },
+  event: {
+    title?: string | null
+    toolName?: string | null
+    eventType: string
+    payload?: Record<string, unknown>
+  },
 ): string {
+  if (event.eventType === 'session_resumed' || event.eventType.startsWith('compaction_')) return activityTypeLabel(t, event.eventType)
   const title = event.title?.trim()
+  if (event.eventType === 'step') {
+    const mode = typeof event.payload?.mode === 'string' ? event.payload.mode : undefined
+    if (mode === 'orchestrator') return t('chat.activity.orchestrationInProgress')
+    if (mode === 'plan') return t('chat.activity.planInProgress')
+    if (title === 'Tour Agno') return t('chat.activity.requestInProgress')
+  }
   if (title && EXACT_TITLE_KEYS[title]) {
     return t(EXACT_TITLE_KEYS[title])
   }
@@ -146,6 +209,8 @@ export function localizeActivityTitle(
     if (event.eventType === 'tool_error') return t('chat.activity.planUpdateFailed')
     if (event.eventType === 'tool_started') return t('chat.activity.planUpdating')
   }
+  const toolKey = event.toolName ? TOOL_ACTION_KEYS[event.toolName] : undefined
+  if (toolKey && (!title || title === event.toolName)) return t(toolKey)
   if (title) return title
   return activityTypeLabel(t, event.eventType)
 }

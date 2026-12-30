@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import type { BobMode } from '@bob-work/shared-types'
 import {
+  AGENT_MODE_FOR_PERMISSIONS,
   forbiddenTaskPermissionIds,
   getVisibleTaskPermissions,
   sanitizeTaskApproval,
@@ -20,6 +21,8 @@ import {
 } from '../../lib/taskPermissions'
 import { useTaskPermissionStore } from '../../stores/taskPermissionStore'
 import { useT } from '../../i18n'
+
+export { AGENT_MODE_FOR_PERMISSIONS }
 
 const ICONS: Record<TaskPermissionDefinition['icon'], typeof Eye> = {
   read: Eye,
@@ -33,23 +36,16 @@ const ICONS: Record<TaskPermissionDefinition['icon'], typeof Eye> = {
   mode: RefreshCw,
 }
 
-export const AGENT_MODE_FOR_PERMISSIONS: BobMode = {
-  slug: 'agent',
-  name: 'Agent',
-  description: 'Agent',
-  groups: ['read', 'edit', 'execute', 'mcp', 'skill', 'todo', 'subtask', 'subagent', 'mode'],
-  builtin: true,
-  source: 'defaults',
-}
-
 interface Props {
-  selectedMode: BobMode
+  selectedMode?: BobMode
   mcpEnabled: boolean
   subagentsEnabled: boolean
+  /** @deprecated ignored — Bob and Agno share the same checklist */
+  icaRuntime?: boolean
 }
 
 export default function TaskPermissionsPanel({
-  selectedMode,
+  selectedMode = AGENT_MODE_FOR_PERMISSIONS,
   mcpEnabled,
   subagentsEnabled,
 }: Props) {

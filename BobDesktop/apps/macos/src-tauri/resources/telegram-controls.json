@@ -1,0 +1,2426 @@
+{
+  "Agents": {
+    "en": "Agents",
+    "es": "Agentes"
+  },
+  "Prendre une photo": {
+    "en": "Take photo",
+    "es": "Tomar foto"
+  },
+  "Autorisez l’accès à la caméra pour prendre une photo.": {
+    "en": "Allow camera access to take a photo.",
+    "es": "Permita el acceso a la cámara para tomar una foto."
+  },
+  "Commandes Bob": {
+    "en": "Bob commands",
+    "es": "Comandos de Bob"
+  },
+  "Ajouter au prompt": {
+    "en": "Add to prompt",
+    "es": "Añadir al prompt"
+  },
+  "Bob Mobile": {
+    "en": "Bob Mobile",
+    "es": "Bob Mobile"
+  },
+  "Déconnecté": {
+    "en": "Disconnected",
+    "es": "Desconectado"
+  },
+  "Connecter Bob Work": {
+    "en": "Connect Bob Work",
+    "es": "Conectar Bob Work"
+  },
+  "Dans Bob Work, ouvrez Réglages → Télécommande, activez-la puis copiez le lien Cloudflare.": {
+    "en": "In Bob Work, open Settings → Remote control, enable it, then copy the Cloudflare link.",
+    "es": "En Bob Work, abra Ajustes → Control remoto, actívelo y copie el enlace de Cloudflare."
+  },
+  "Lien de connexion": {
+    "en": "Connection link",
+    "es": "Enlace de conexión"
+  },
+  "Collez le lien sécurisé Bob Work": {
+    "en": "Paste the secure Bob Work link",
+    "es": "Pegue el enlace seguro de Bob Work"
+  },
+  "Se connecter": {
+    "en": "Connect",
+    "es": "Conectar"
+  },
+  "Connexion…": {
+    "en": "Connecting…",
+    "es": "Conectando…"
+  },
+  "Ce lien de connexion est invalide.": {
+    "en": "This connection link is invalid.",
+    "es": "Este enlace de conexión no es válido."
+  },
+  "Le lien ne contient pas de jeton d’accès.": {
+    "en": "The link does not contain an access token.",
+    "es": "El enlace no contiene un token de acceso."
+  },
+  "Impossible de joindre Bob Work.": {
+    "en": "Could not reach Bob Work.",
+    "es": "No se pudo conectar con Bob Work."
+  },
+  "Bob Work ne répond pas. La tentative a été arrêtée après 10 secondes.": {
+    "en": "Bob Work did not respond. The attempt was stopped after 10 seconds.",
+    "es": "Bob Work no respondió. El intento se detuvo después de 10 segundos."
+  },
+  "Le tunnel répond, mais l’API Bob Work n’est pas disponible.": {
+    "en": "The tunnel responds, but the Bob Work API is unavailable.",
+    "es": "El túnel responde, pero la API de Bob Work no está disponible."
+  },
+  "Ce lien a expiré ou son jeton a été révoqué. Copiez le lien actuel depuis Bob Work.": {
+    "en": "This link has expired or its token was revoked. Copy the current link from Bob Work.",
+    "es": "Este enlace ha caducado o su token fue revocado. Copie el enlace actual desde Bob Work."
+  },
+  "Nouveau lien": {
+    "en": "New link",
+    "es": "Nuevo enlace"
+  },
+  "Conversations": {
+    "en": "Conversations",
+    "es": "Conversaciones"
+  },
+  "Projets": {
+    "en": "Projects",
+    "es": "Proyectos"
+  },
+  "Activité": {
+    "en": "Activity",
+    "es": "Actividad"
+  },
+  "Fichiers": {
+    "en": "Files",
+    "es": "Archivos"
+  },
+  "Réglages": {
+    "en": "Settings",
+    "es": "Ajustes"
+  },
+  "Nouvelle conversation": {
+    "en": "New conversation",
+    "es": "Nueva conversación"
+  },
+  "Aucune conversation": {
+    "en": "No conversations",
+    "es": "No hay conversaciones"
+  },
+  "Créez une conversation pour commencer à piloter Bob Work.": {
+    "en": "Create a conversation to start controlling Bob Work.",
+    "es": "Cree una conversación para empezar a controlar Bob Work."
+  },
+  "Reconnectez Bob Work": {
+    "en": "Reconnect Bob Work",
+    "es": "Vuelva a conectar Bob Work"
+  },
+  "L’historique sera rechargé directement depuis la base SQLite du Mac après reconnexion.": {
+    "en": "History will reload directly from the Mac SQLite database after reconnection.",
+    "es": "El historial se recargará directamente desde la base SQLite del Mac tras la reconexión."
+  },
+  "Rechercher dans l’historique": {
+    "en": "Search conversation history",
+    "es": "Buscar en el historial"
+  },
+  "Historique": {
+    "en": "History",
+    "es": "Historial"
+  },
+  "Synchronisation momentanément indisponible — toucher pour réessayer.": {
+    "en": "Sync is temporarily unavailable — tap to retry.",
+    "es": "La sincronización no está disponible — toque para reintentar."
+  },
+  "Tous les projets": {
+    "en": "All projects",
+    "es": "Todos los proyectos"
+  },
+  "Sans projet": {
+    "en": "No project",
+    "es": "Sin proyecto"
+  },
+  "Titre": {
+    "en": "Title",
+    "es": "Título"
+  },
+  "Créer": {
+    "en": "Create",
+    "es": "Crear"
+  },
+  "Annuler": {
+    "en": "Cancel",
+    "es": "Cancelar"
+  },
+  "En cours": {
+    "en": "Running",
+    "es": "En curso"
+  },
+  "En attente": {
+    "en": "Queued",
+    "es": "En espera"
+  },
+  "Actualiser": {
+    "en": "Refresh",
+    "es": "Actualizar"
+  },
+  "Récentes": {
+    "en": "Recent",
+    "es": "Recientes"
+  },
+  "Terminées": {
+    "en": "Completed",
+    "es": "Terminadas"
+  },
+  "Planifiées": {
+    "en": "Scheduled",
+    "es": "Programadas"
+  },
+  "Archivées": {
+    "en": "Archived",
+    "es": "Archivadas"
+  },
+  "Chats archivés": {
+    "en": "Archived chats",
+    "es": "Chats archivados"
+  },
+  "Les chats archivés sont gérés ici sans pouvoir être consultés.": {
+    "en": "Archived chats can be managed here but cannot be opened.",
+    "es": "Los chats archivados se gestionan aquí sin poder abrirlos."
+  },
+  "Aucun chat archivé.": {
+    "en": "No archived chats.",
+    "es": "No hay chats archivados."
+  },
+  "Impossible de charger les chats archivés.": {
+    "en": "Could not load archived chats.",
+    "es": "No se pudieron cargar los chats archivados."
+  },
+  "Archiver": {
+    "en": "Archive",
+    "es": "Archivar"
+  },
+  "Restaurer": {
+    "en": "Restore",
+    "es": "Restaurar"
+  },
+  "Épingler": {
+    "en": "Pin",
+    "es": "Fijar"
+  },
+  "Désépingler": {
+    "en": "Unpin",
+    "es": "Desfijar"
+  },
+  "Plus d’actions": {
+    "en": "More actions",
+    "es": "Más acciones"
+  },
+  "Gérer la conversation": {
+    "en": "Manage conversation",
+    "es": "Gestionar conversación"
+  },
+  "Déplacer vers un projet": {
+    "en": "Move to project",
+    "es": "Mover a un proyecto"
+  },
+  "Enregistrer": {
+    "en": "Save changes",
+    "es": "Guardar"
+  },
+  "Supprimer": {
+    "en": "Delete",
+    "es": "Eliminar"
+  },
+  "Supprimer la conversation": {
+    "en": "Delete conversation",
+    "es": "Eliminar conversación"
+  },
+  "Supprimer définitivement cette conversation de Bob Work ?": {
+    "en": "Permanently delete this conversation from Bob Work?",
+    "es": "¿Eliminar definitivamente esta conversación de Bob Work?"
+  },
+  "La conversation n’a pas pu être modifiée.": {
+    "en": "The conversation could not be updated.",
+    "es": "No se pudo modificar la conversación."
+  },
+  "La conversation n’a pas pu être supprimée.": {
+    "en": "The conversation could not be deleted.",
+    "es": "No se pudo eliminar la conversación."
+  },
+  "Nouveau projet": {
+    "en": "New project",
+    "es": "Nuevo proyecto"
+  },
+  "Modifier le projet": {
+    "en": "Edit project",
+    "es": "Editar proyecto"
+  },
+  "Ouvrir le projet": {
+    "en": "Open project",
+    "es": "Abrir proyecto"
+  },
+  "Nom du projet": {
+    "en": "Project name",
+    "es": "Nombre del proyecto"
+  },
+  "Ex. Refonte du site": {
+    "en": "E.g. Website redesign",
+    "es": "Ej. Rediseño del sitio"
+  },
+  "Description": {
+    "en": "Description",
+    "es": "Descripción"
+  },
+  "Contexte du projet": {
+    "en": "Project context",
+    "es": "Contexto del proyecto"
+  },
+  "Objectif": {
+    "en": "Objective",
+    "es": "Objetivo"
+  },
+  "Résultat attendu": {
+    "en": "Expected outcome",
+    "es": "Resultado esperado"
+  },
+  "Instructions du projet": {
+    "en": "Project instructions",
+    "es": "Instrucciones del proyecto"
+  },
+  "Règles et contexte propres à ce projet": {
+    "en": "Rules and context specific to this project",
+    "es": "Reglas y contexto específicos del proyecto"
+  },
+  "Couleur": {
+    "en": "Color",
+    "es": "Color"
+  },
+  "Langue du projet": {
+    "en": "Project language",
+    "es": "Idioma del proyecto"
+  },
+  "Automatique": {
+    "en": "Automatic",
+    "es": "Automático"
+  },
+  "Mémoire du projet": {
+    "en": "Project memory",
+    "es": "Memoria del proyecto"
+  },
+  "Activée": {
+    "en": "Enabled",
+    "es": "Activada"
+  },
+  "Désactivée": {
+    "en": "Disabled",
+    "es": "Desactivada"
+  },
+  "Mode par défaut": {
+    "en": "Default mode",
+    "es": "Modo predeterminado"
+  },
+  "Intégrations": {
+    "en": "Integrations",
+    "es": "Integraciones"
+  },
+  "Aucun projet": {
+    "en": "No projects",
+    "es": "No hay proyectos"
+  },
+  "Créez votre premier projet Bob Work.": {
+    "en": "Create your first Bob Work project.",
+    "es": "Cree su primer proyecto Bob Work."
+  },
+  "Voir les conversations": {
+    "en": "View conversations",
+    "es": "Ver conversaciones"
+  },
+  "{{count}} conversation(s)": {
+    "en": "{{count}} conversation(s)",
+    "es": "{{count}} conversación(es)"
+  },
+  "{{count}} tâche(s) active(s)": {
+    "en": "{{count}} active task(s)",
+    "es": "{{count}} tarea(s) activa(s)"
+  },
+  "Sans sélection, tous les éléments installés sont autorisés.": {
+    "en": "With no selection, all installed items are allowed.",
+    "es": "Sin selección, se permiten todos los elementos instalados."
+  },
+  "Projet mis à jour": {
+    "en": "Project updated",
+    "es": "Proyecto actualizado"
+  },
+  "Le projet n’a pas pu être modifié.": {
+    "en": "The project could not be updated.",
+    "es": "No se pudo modificar el proyecto."
+  },
+  "Supprimer le projet": {
+    "en": "Delete project",
+    "es": "Eliminar proyecto"
+  },
+  "Supprimer définitivement ce projet de Bob Work ?": {
+    "en": "Permanently delete this project from Bob Work?",
+    "es": "¿Eliminar definitivamente este proyecto de Bob Work?"
+  },
+  "Le projet n’a pas pu être supprimé.": {
+    "en": "The project could not be deleted.",
+    "es": "No se pudo eliminar el proyecto."
+  },
+  "Démarrer une conversation": {
+    "en": "Start a conversation",
+    "es": "Iniciar una conversación"
+  },
+  "Tâches du projet": {
+    "en": "Project tasks",
+    "es": "Tareas del proyecto"
+  },
+  "Fichiers du projet": {
+    "en": "Project files",
+    "es": "Archivos del proyecto"
+  },
+  "Autorisations du projet": {
+    "en": "Project permissions",
+    "es": "Permisos del proyecto"
+  },
+  "Tout autoriser": {
+    "en": "Allow all",
+    "es": "Permitir todo"
+  },
+  "Tâche sans titre": {
+    "en": "Untitled task",
+    "es": "Tarea sin título"
+  },
+  "Plugins et skills": {
+    "en": "Plugins and skills",
+    "es": "Plugins y skills"
+  },
+  "Plugins": {
+    "en": "Plugins",
+    "es": "Plugins"
+  },
+  "Skills": {
+    "en": "Skills",
+    "es": "Skills"
+  },
+  "Plugins sélectionnés": {
+    "en": "Selected plugins",
+    "es": "Plugins seleccionados"
+  },
+  "Retirer {{name}}": {
+    "en": "Remove {{name}}",
+    "es": "Quitar {{name}}"
+  },
+  "{{count}} sélectionné(s)": {
+    "en": "{{count}} selected",
+    "es": "{{count}} seleccionado(s)"
+  },
+  "Aucun sélectionné": {
+    "en": "None selected",
+    "es": "Ninguno seleccionado"
+  },
+  "Terminé": {
+    "en": "Completed",
+    "es": "Terminado"
+  },
+  "Mode": {
+    "en": "Mode",
+    "es": "Modo"
+  },
+  "Agent": {
+    "en": "Agent",
+    "es": "Agente"
+  },
+  "Planification": {
+    "en": "Planning",
+    "es": "Planificación"
+  },
+  "Question": {
+    "en": "Ask",
+    "es": "Pregunta"
+  },
+  "Mode et permissions": {
+    "en": "Mode and permissions",
+    "es": "Modo y permisos"
+  },
+  "Auto": {
+    "en": "Auto",
+    "es": "Auto"
+  },
+  "Choisit Ask, Plan ou Orchestrator selon l’objectif et le besoin de coordination.": {
+    "en": "Chooses Ask, Plan, or Orchestrator from the goal and coordination needs.",
+    "es": "Elige Ask, Plan u Orchestrator según el objetivo y la coordinación necesaria."
+  },
+  "Runtime agent": {
+    "en": "Agent runtime",
+    "es": "Runtime del agente"
+  },
+  "Bob": {
+    "en": "Bob",
+    "es": "Bob"
+  },
+  "Agent IBM Bob Shell": {
+    "en": "IBM Bob Shell agent",
+    "es": "Agente IBM Bob Shell"
+  },
+  "ICA": {
+    "en": "ICA",
+    "es": "ICA"
+  },
+  "Agent Agno avec les modèles IBM Consulting Advantage": {
+    "en": "Agno agent with IBM Consulting Advantage models",
+    "es": "Agente Agno con modelos de IBM Consulting Advantage"
+  },
+  "Ollama local": {
+    "en": "Local Ollama",
+    "es": "Ollama local"
+  },
+  "Agent Agno avec les modèles locaux configurés sur le Mac": {
+    "en": "Agno agent with local models configured on the Mac",
+    "es": "Agente Agno con modelos locales configurados en el Mac"
+  },
+  "API LLM personnalisée": {
+    "en": "Custom LLM API",
+    "es": "API LLM personalizada"
+  },
+  "Agent Agno avec l’endpoint configuré sur le Mac": {
+    "en": "Agno agent with the endpoint configured on the Mac",
+    "es": "Agente Agno con el endpoint configurado en el Mac"
+  },
+  "Non configuré sur le Mac": {
+    "en": "Not configured on the Mac",
+    "es": "No configurado en el Mac"
+  },
+  "Modèle": {
+    "en": "Model",
+    "es": "Modelo"
+  },
+  "Rechercher un modèle…": {
+    "en": "Search models…",
+    "es": "Buscar modelos…"
+  },
+  "Aucun modèle correspondant.": {
+    "en": "No matching model.",
+    "es": "Ningún modelo coincide."
+  },
+  "Raisonnement": {
+    "en": "Reasoning",
+    "es": "Razonamiento"
+  },
+  "Aucun modèle. Lancez le test de prédiction dans Réglages → ICA sur le Mac.": {
+    "en": "No models. Run the prediction test in Settings → ICA on the Mac.",
+    "es": "Ningún modelo. Ejecute la prueba de predicción en Ajustes → ICA en el Mac."
+  },
+  "Le runtime agent n’a pas pu être modifié.": {
+    "en": "The agent runtime could not be updated.",
+    "es": "No se pudo modificar el runtime del agente."
+  },
+  "Permissions de tâche": {
+    "en": "Task permissions",
+    "es": "Permisos de tarea"
+  },
+  "Cochez les actions auto-approuvées pour cette tâche. Les actions non cochées demanderont une approbation.": {
+    "en": "Check actions that are auto-approved for this task. Unchecked actions will ask for approval.",
+    "es": "Marque las acciones autoaprobadas para esta tarea. Las no marcadas pedirán autorización."
+  },
+  "Auto-approve": {
+    "en": "Auto-approve",
+    "es": "Auto-approve"
+  },
+  "Les permissions cochées sont auto-approuvées": {
+    "en": "Checked permissions are auto-approved",
+    "es": "Los permisos marcados se autoaprueban"
+  },
+  "Toutes les actions demandent une approbation": {
+    "en": "Every action asks for approval",
+    "es": "Todas las acciones piden autorización"
+  },
+  "Auto-approuvé": {
+    "en": "Auto-approved",
+    "es": "Autoaprobado"
+  },
+  "Approbation requise": {
+    "en": "Approval required",
+    "es": "Autorización requerida"
+  },
+  "Lecture": {
+    "en": "Read",
+    "es": "Lectura"
+  },
+  "Lire les fichiers de l’espace de travail": {
+    "en": "Read workspace files",
+    "es": "Leer archivos del espacio de trabajo"
+  },
+  "Modification": {
+    "en": "Edit",
+    "es": "Edición"
+  },
+  "Modifier les fichiers de l’espace de travail": {
+    "en": "Edit workspace files",
+    "es": "Modificar archivos del espacio de trabajo"
+  },
+  "Exécution": {
+    "en": "Execute",
+    "es": "Ejecución"
+  },
+  "Exécuter des commandes": {
+    "en": "Run commands",
+    "es": "Ejecutar comandos"
+  },
+  "MCP": {
+    "en": "MCP",
+    "es": "MCP"
+  },
+  "Utiliser les outils MCP": {
+    "en": "Use MCP tools",
+    "es": "Usar herramientas MCP"
+  },
+  "Compétence": {
+    "en": "Skill",
+    "es": "Habilidad"
+  },
+  "Activer des compétences": {
+    "en": "Enable skills",
+    "es": "Activar habilidades"
+  },
+  "Tâches": {
+    "en": "Tasks",
+    "es": "Tareas"
+  },
+  "Mettre à jour la liste des tâches": {
+    "en": "Update the todo list",
+    "es": "Actualizar la lista de tareas"
+  },
+  "Sous-tâche": {
+    "en": "Subtask",
+    "es": "Subtarea"
+  },
+  "Démarrer des sous-tâches": {
+    "en": "Start subtasks",
+    "es": "Iniciar subtareas"
+  },
+  "Sous-agent": {
+    "en": "Sub-agent",
+    "es": "Subagente"
+  },
+  "Générer des sous-agents": {
+    "en": "Spawn sub-agents",
+    "es": "Generar subagentes"
+  },
+  "Changer de mode": {
+    "en": "Switch mode",
+    "es": "Cambiar de modo"
+  },
+  "Actif": {
+    "en": "Active",
+    "es": "Activo"
+  },
+  "Rechercher un skill, plugin ou intégration…": {
+    "en": "Search a skill, plugin or integration…",
+    "es": "Buscar un skill, plugin o integración…"
+  },
+  "Aucun plugin activé.": {
+    "en": "No plugins enabled.",
+    "es": "No hay plugins activados."
+  },
+  "Aucun skill activé.": {
+    "en": "No skills enabled.",
+    "es": "No hay skills activados."
+  },
+  "Aucune intégration connectée.": {
+    "en": "No connected integrations.",
+    "es": "No hay integraciones conectadas."
+  },
+  "Aucun plugin correspondant.": {
+    "en": "No matching plugin.",
+    "es": "No hay plugins coincidentes."
+  },
+  "Aucun skill correspondant.": {
+    "en": "No matching skill.",
+    "es": "No hay skills coincidentes."
+  },
+  "Aucune intégration correspondante.": {
+    "en": "No matching integration.",
+    "es": "No hay integraciones coincidentes."
+  },
+  "Aucun mode correspondant.": {
+    "en": "No matching mode.",
+    "es": "No hay modos coincidentes."
+  },
+  "Connectée": {
+    "en": "Connected",
+    "es": "Conectada"
+  },
+  "Non connectée": {
+    "en": "Not connected",
+    "es": "No conectada"
+  },
+  "Demandez quelque chose à Bob…": {
+    "en": "Ask Bob to do something…",
+    "es": "Pídale algo a Bob…"
+  },
+  "Envoyer": {
+    "en": "Send",
+    "es": "Enviar"
+  },
+  "Ajouter": {
+    "en": "Add",
+    "es": "Añadir"
+  },
+  "Pièce jointe": {
+    "en": "Attachment",
+    "es": "Adjunto"
+  },
+  "Fichier": {
+    "en": "File",
+    "es": "Archivo"
+  },
+  "Photo": {
+    "en": "Photo",
+    "es": "Foto"
+  },
+  "Pièces jointes": {
+    "en": "Attachments",
+    "es": "Adjuntos"
+  },
+  "Fichiers créés": {
+    "en": "Created files",
+    "es": "Archivos creados"
+  },
+  "Visualisation interactive": {
+    "en": "Interactive visualization",
+    "es": "Visualización interactiva"
+  },
+  "Ouvrir l’aperçu": {
+    "en": "Open preview",
+    "es": "Abrir vista previa"
+  },
+  "Fichiers modifiés": {
+    "en": "File changes",
+    "es": "Cambios en archivos"
+  },
+  "Créé": {
+    "en": "Created",
+    "es": "Creado"
+  },
+  "Modifié": {
+    "en": "Modified",
+    "es": "Modificado"
+  },
+  "Supprimé": {
+    "en": "Deleted",
+    "es": "Eliminado"
+  },
+  "Ouvrir ou télécharger": {
+    "en": "Open or download",
+    "es": "Abrir o descargar"
+  },
+  "Télécharger": {
+    "en": "Download",
+    "es": "Descargar"
+  },
+  "Fichier prêt à être enregistré ou partagé.": {
+    "en": "The file is ready to save or share.",
+    "es": "El archivo está listo para guardar o compartir."
+  },
+  "Impossible de récupérer ce fichier.": {
+    "en": "Could not retrieve this file.",
+    "es": "No se pudo recuperar este archivo."
+  },
+  "Retirer": {
+    "en": "Remove",
+    "es": "Quitar"
+  },
+  "Outils": {
+    "en": "Tools",
+    "es": "Herramientas"
+  },
+  "Vous": {
+    "en": "You",
+    "es": "Tú"
+  },
+  "{{count}} fichier(s)": {
+    "en": "{{count}} file(s)",
+    "es": "{{count}} archivo(s)"
+  },
+  "Rechercher un fichier": {
+    "en": "Search files",
+    "es": "Buscar archivos"
+  },
+  "Tous": {
+    "en": "All",
+    "es": "Todos"
+  },
+  "Images": {
+    "en": "Images",
+    "es": "Imágenes"
+  },
+  "Texte": {
+    "en": "Text",
+    "es": "Texto"
+  },
+  "Autres": {
+    "en": "Other",
+    "es": "Otros"
+  },
+  "Aucun fichier": {
+    "en": "No files",
+    "es": "No hay archivos"
+  },
+  "Les documents créés par Bob apparaîtront ici, quelle que soit leur conversation.": {
+    "en": "Documents created by Bob will appear here, regardless of their conversation.",
+    "es": "Los documentos creados por Bob aparecerán aquí, independientemente de su conversación."
+  },
+  "Impossible de charger les fichiers de Bob Work.": {
+    "en": "Could not load files from Bob Work.",
+    "es": "No se pudieron cargar los archivos de Bob Work."
+  },
+  "Supprimer le fichier": {
+    "en": "Delete file",
+    "es": "Eliminar archivo"
+  },
+  "Supprimer définitivement « {{name}} » de Bob Work ?": {
+    "en": "Permanently delete “{{name}}” from Bob Work?",
+    "es": "¿Eliminar definitivamente «{{name}}» de Bob Work?"
+  },
+  "Le fichier n’a pas pu être supprimé.": {
+    "en": "The file could not be deleted.",
+    "es": "No se pudo eliminar el archivo."
+  },
+  "Enregistrer ou partager": {
+    "en": "Save or share",
+    "es": "Guardar o compartir"
+  },
+  "Projet": {
+    "en": "Project",
+    "es": "Proyecto"
+  },
+  "Conversation": {
+    "en": "Conversation",
+    "es": "Conversación"
+  },
+  "Valide": {
+    "en": "Valid",
+    "es": "Válido"
+  },
+  "Avertissement": {
+    "en": "Warning",
+    "es": "Advertencia"
+  },
+  "Invalide": {
+    "en": "Invalid",
+    "es": "No válido"
+  },
+  "À valider": {
+    "en": "Pending review",
+    "es": "Pendiente de validar"
+  },
+  "Utilisez le bouton ci-dessous pour l’ouvrir dans le lecteur iOS ou l’enregistrer dans Fichiers.": {
+    "en": "Use the button below to open it in the iOS viewer or save it to Files.",
+    "es": "Use el botón de abajo para abrirlo en el visor de iOS o guardarlo en Archivos."
+  },
+  "Chargement…": {
+    "en": "Loading…",
+    "es": "Cargando…"
+  },
+  "Chargement des échanges précédents…": {
+    "en": "Loading earlier exchanges…",
+    "es": "Cargando intercambios anteriores…"
+  },
+  "Chargement de la suite…": {
+    "en": "Loading more…",
+    "es": "Cargando más…"
+  },
+  "Envoyez votre premier prompt.": {
+    "en": "Send your first prompt.",
+    "es": "Envíe su primer prompt."
+  },
+  "Bob travaille…": {
+    "en": "Bob is working…",
+    "es": "Bob está trabajando…"
+  },
+  "Outils limités par le projet": {
+    "en": "Tools limited by the project",
+    "es": "Herramientas limitadas por el proyecto"
+  },
+  "Tous les outils installés sont disponibles": {
+    "en": "All installed tools are available",
+    "es": "Todas las herramientas instaladas están disponibles"
+  },
+  "Le prompt n’a pas pu être envoyé.": {
+    "en": "The prompt could not be sent.",
+    "es": "No se pudo enviar el prompt."
+  },
+  "Cette pièce jointe n’a pas pu être préparée.": {
+    "en": "This attachment could not be prepared.",
+    "es": "No se pudo preparar este adjunto."
+  },
+  "Autorisez l’accès aux photos pour joindre une photo.": {
+    "en": "Allow photo access to attach a photo.",
+    "es": "Permita el acceso a las fotos para adjuntar una foto."
+  },
+  "Modifier": {
+    "en": "Edit",
+    "es": "Editar"
+  },
+  "Modification du prompt": {
+    "en": "Editing prompt",
+    "es": "Editando el prompt"
+  },
+  "Renvoyer": {
+    "en": "Resend",
+    "es": "Reenviar"
+  },
+  "Annuler la modification": {
+    "en": "Cancel editing",
+    "es": "Cancelar edición"
+  },
+  "Copier": {
+    "en": "Copy",
+    "es": "Copiar"
+  },
+  "Markdown copié": {
+    "en": "Markdown copied",
+    "es": "Markdown copiado"
+  },
+  "Partager": {
+    "en": "Share",
+    "es": "Compartir"
+  },
+  "File d’attente": {
+    "en": "Queue",
+    "es": "Cola"
+  },
+  "{{count}} prompt(s) en attente": {
+    "en": "{{count}} prompt(s) queued",
+    "es": "{{count}} prompt(s) en cola"
+  },
+  "Prompt ajouté à la file": {
+    "en": "Prompt added to the queue",
+    "es": "Prompt añadido a la cola"
+  },
+  "Vider": {
+    "en": "Clear",
+    "es": "Vaciar"
+  },
+  "Monter": {
+    "en": "Move up",
+    "es": "Subir"
+  },
+  "Descendre": {
+    "en": "Move down",
+    "es": "Bajar"
+  },
+  "Aucune activité": {
+    "en": "No activity",
+    "es": "Sin actividad"
+  },
+  "Les tâches lancées dans Bob Work apparaîtront ici.": {
+    "en": "Tasks started in Bob Work will appear here.",
+    "es": "Las tareas iniciadas en Bob Work aparecerán aquí."
+  },
+  "Démarrage": {
+    "en": "Starting",
+    "es": "Iniciando"
+  },
+  "Autorisation requise": {
+    "en": "Approval required",
+    "es": "Autorización necesaria"
+  },
+  "En pause": {
+    "en": "Paused",
+    "es": "En pausa"
+  },
+  "Terminée": {
+    "en": "Completed",
+    "es": "Terminada"
+  },
+  "Échouée": {
+    "en": "Failed",
+    "es": "Fallida"
+  },
+  "Annulée": {
+    "en": "Cancelled",
+    "es": "Cancelada"
+  },
+  "Expirée": {
+    "en": "Expired",
+    "es": "Expirada"
+  },
+  "Brouillon": {
+    "en": "Draft",
+    "es": "Borrador"
+  },
+  "Faible": {
+    "en": "Low",
+    "es": "Bajo"
+  },
+  "Moyen": {
+    "en": "Medium",
+    "es": "Medio"
+  },
+  "Élevé": {
+    "en": "High",
+    "es": "Alto"
+  },
+  "Critique": {
+    "en": "Critical",
+    "es": "Crítico"
+  },
+  "Analyse en cours": {
+    "en": "Analyzing",
+    "es": "Analizando"
+  },
+  "Contenu produit": {
+    "en": "Content produced",
+    "es": "Contenido producido"
+  },
+  "Erreur": {
+    "en": "Error",
+    "es": "Error"
+  },
+  "Préparation": {
+    "en": "Preparing",
+    "es": "Preparando"
+  },
+  "Réponse en cours": {
+    "en": "Response in progress",
+    "es": "Respuesta en curso"
+  },
+  "Réponse terminée": {
+    "en": "Response completed",
+    "es": "Respuesta terminada"
+  },
+  "Exécution terminée": {
+    "en": "Run completed",
+    "es": "Ejecución terminada"
+  },
+  "Texte généré": {
+    "en": "Text generated",
+    "es": "Texto generado"
+  },
+  "Outil démarré": {
+    "en": "Tool started",
+    "es": "Herramienta iniciada"
+  },
+  "Outil en cours": {
+    "en": "Tool in progress",
+    "es": "Herramienta en curso"
+  },
+  "Outil terminé": {
+    "en": "Tool completed",
+    "es": "Herramienta terminada"
+  },
+  "Utilisation": {
+    "en": "Usage",
+    "es": "Uso"
+  },
+  "Tâche démarrée": {
+    "en": "Task started",
+    "es": "Tarea iniciada"
+  },
+  "Tâche terminée": {
+    "en": "Task completed",
+    "es": "Tarea terminada"
+  },
+  "Tâche échouée": {
+    "en": "Task failed",
+    "es": "Tarea fallida"
+  },
+  "Sous-agent démarré": {
+    "en": "Sub-agent started",
+    "es": "Subagente iniciado"
+  },
+  "Sous-agent terminé": {
+    "en": "Sub-agent completed",
+    "es": "Subagente terminado"
+  },
+  "{{count}} sous-agent(s) en cours": {
+    "en": "{{count}} sub-agent(s) running",
+    "es": "{{count}} subagente(s) en curso"
+  },
+  "{{count}} sous-agent(s)": {
+    "en": "{{count}} sub-agent(s)",
+    "es": "{{count}} subagente(s)"
+  },
+  "Échec": {
+    "en": "Failed",
+    "es": "Fallido"
+  },
+  "Arrêté": {
+    "en": "Stopped",
+    "es": "Detenido"
+  },
+  "Planifié": {
+    "en": "Scheduled",
+    "es": "Programado"
+  },
+  "Détails de la tâche": {
+    "en": "Task details",
+    "es": "Detalles de la tarea"
+  },
+  "Résultat": {
+    "en": "Result",
+    "es": "Resultado"
+  },
+  "Erreurs": {
+    "en": "Errors",
+    "es": "Errores"
+  },
+  "Outils utilisés": {
+    "en": "Tools used",
+    "es": "Herramientas utilizadas"
+  },
+  "Historique des exécutions": {
+    "en": "Run history",
+    "es": "Historial de ejecuciones"
+  },
+  "Durée": {
+    "en": "Duration",
+    "es": "Duración"
+  },
+  "Épingler la tâche": {
+    "en": "Pin task",
+    "es": "Fijar tarea"
+  },
+  "Désépingler la tâche": {
+    "en": "Unpin task",
+    "es": "Desfijar tarea"
+  },
+  "Aucun résultat disponible.": {
+    "en": "No result available.",
+    "es": "No hay resultado disponible."
+  },
+  "Nouvelle planification": {
+    "en": "New schedule",
+    "es": "Nueva planificación"
+  },
+  "Aucune planification": {
+    "en": "No schedules",
+    "es": "No hay planificaciones"
+  },
+  "Planifiez une tâche récurrente exécutée par Bob Work.": {
+    "en": "Schedule a recurring task run by Bob Work.",
+    "es": "Programe una tarea recurrente ejecutada por Bob Work."
+  },
+  "Nom": {
+    "en": "Name",
+    "es": "Nombre"
+  },
+  "Instructions": {
+    "en": "Instructions",
+    "es": "Instrucciones"
+  },
+  "Fréquence": {
+    "en": "Frequency",
+    "es": "Frecuencia"
+  },
+  "Chaque jour": {
+    "en": "Every day",
+    "es": "Cada día"
+  },
+  "Chaque semaine": {
+    "en": "Every week",
+    "es": "Cada semana"
+  },
+  "Chaque mois": {
+    "en": "Every month",
+    "es": "Cada mes"
+  },
+  "Heure": {
+    "en": "Time",
+    "es": "Hora"
+  },
+  "Créer la planification": {
+    "en": "Create schedule",
+    "es": "Crear planificación"
+  },
+  "Mettre en pause": {
+    "en": "Pause",
+    "es": "Pausar"
+  },
+  "Réactiver": {
+    "en": "Resume",
+    "es": "Reactivar"
+  },
+  "Exécuter maintenant": {
+    "en": "Run now",
+    "es": "Ejecutar ahora"
+  },
+  "Prochaine exécution : {{date}}": {
+    "en": "Next run: {{date}}",
+    "es": "Próxima ejecución: {{date}}"
+  },
+  "Jamais exécutée": {
+    "en": "Never run",
+    "es": "Nunca ejecutada"
+  },
+  "Aucune exécution": {
+    "en": "No runs",
+    "es": "Sin ejecuciones"
+  },
+  "Planification créée": {
+    "en": "Schedule created",
+    "es": "Planificación creada"
+  },
+  "Impossible de mettre à jour cette planification.": {
+    "en": "Could not update this schedule.",
+    "es": "No se pudo actualizar esta planificación."
+  },
+  "Temps réel actif": {
+    "en": "Live updates active",
+    "es": "Actualizaciones en tiempo real"
+  },
+  "Reconnexion au temps réel…": {
+    "en": "Reconnecting live updates…",
+    "es": "Reconectando las actualizaciones…"
+  },
+  "Activité en direct": {
+    "en": "Live activity",
+    "es": "Actividad en directo"
+  },
+  "Bob prépare la tâche…": {
+    "en": "Bob is preparing the task…",
+    "es": "Bob está preparando la tarea…"
+  },
+  "Arrêter": {
+    "en": "Stop",
+    "es": "Detener"
+  },
+  "Arrêter cette tâche sur le Mac ?": {
+    "en": "Stop this task on the Mac?",
+    "es": "¿Detener esta tarea en el Mac?"
+  },
+  "Impossible d’arrêter cette tâche.": {
+    "en": "Could not stop this task.",
+    "es": "No se pudo detener esta tarea."
+  },
+  "Autorisations": {
+    "en": "Permissions",
+    "es": "Permisos"
+  },
+  "Autoriser une fois": {
+    "en": "Allow once",
+    "es": "Autorizar una vez"
+  },
+  "Pour cette tâche": {
+    "en": "For this task",
+    "es": "Para esta tarea"
+  },
+  "Toujours autoriser": {
+    "en": "Always allow",
+    "es": "Autorizar siempre"
+  },
+  "Refuser": {
+    "en": "Deny",
+    "es": "Rechazar"
+  },
+  "Impossible d’enregistrer cette décision.": {
+    "en": "Could not save this decision.",
+    "es": "No se pudo guardar esta decisión."
+  },
+  "Risque : {{level}}": {
+    "en": "Risk: {{level}}",
+    "es": "Riesgo: {{level}}"
+  },
+  "Relancer": {
+    "en": "Retry",
+    "es": "Reintentar"
+  },
+  "Relancer cette tâche avec Bob ?": {
+    "en": "Retry this task with Bob?",
+    "es": "¿Reintentar esta tarea con Bob?"
+  },
+  "La tâche n’a pas pu être relancée.": {
+    "en": "The task could not be retried.",
+    "es": "No se pudo reintentar la tarea."
+  },
+  "Réponse nécessaire": {
+    "en": "Reply needed",
+    "es": "Respuesta necesaria"
+  },
+  "Autorisation demandée": {
+    "en": "Approval requested",
+    "es": "Autorización solicitada"
+  },
+  "Voir les détails": {
+    "en": "View details",
+    "es": "Ver detalles"
+  },
+  "Position actuelle": {
+    "en": "Current location",
+    "es": "Ubicación actual"
+  },
+  "Utiliser ma position pour les recherches proches et comme départ d’itinéraire.": {
+    "en": "Use my location for nearby searches and as the starting point for routes.",
+    "es": "Usar mi ubicación para búsquedas cercanas y como inicio de rutas."
+  },
+  "Position autorisée": {
+    "en": "Location enabled",
+    "es": "Ubicación autorizada"
+  },
+  "Position désactivée": {
+    "en": "Location disabled",
+    "es": "Ubicación desactivada"
+  },
+  "Autorisez la localisation dans les réglages du téléphone.": {
+    "en": "Allow location access in your phone settings.",
+    "es": "Permita la ubicación en los ajustes del teléfono."
+  },
+  "La position n’a pas pu être transmise à Bob Work.": {
+    "en": "The location could not be sent to Bob Work.",
+    "es": "No se pudo enviar la ubicación a Bob Work."
+  },
+  "La position est envoyée uniquement à votre Bob Work connecté et utilisée pour une demande cartographique pertinente.": {
+    "en": "The location is sent only to your connected Bob Work and used for a relevant map request.",
+    "es": "La ubicación solo se envía a su Bob Work conectado y se usa para una solicitud cartográfica pertinente."
+  },
+  "Connexion distante": {
+    "en": "Remote connection",
+    "es": "Conexión remota"
+  },
+  "Connecté": {
+    "en": "Connected",
+    "es": "Conectado"
+  },
+  "Serveur": {
+    "en": "Server",
+    "es": "Servidor"
+  },
+  "Langue": {
+    "en": "Language",
+    "es": "Idioma"
+  },
+  "État de Bob Work": {
+    "en": "Bob Work status",
+    "es": "Estado de Bob Work"
+  },
+  "Statut Bob Work": {
+    "en": "Bob Work status",
+    "es": "Estado Bob Work"
+  },
+  "📊 Statut Bob Work": {
+    "en": "📊 Bob Work status",
+    "es": "📊 Estado Bob Work"
+  },
+  "Bob Shell disponible": {
+    "en": "Bob Shell available",
+    "es": "Bob Shell disponible"
+  },
+  "Bob Shell indisponible": {
+    "en": "Bob Shell unavailable",
+    "es": "Bob Shell no disponible"
+  },
+  "Synchronisation": {
+    "en": "Synchronization",
+    "es": "Sincronización"
+  },
+  "Dernière mise à jour : {{date}}": {
+    "en": "Last updated: {{date}}",
+    "es": "Última actualización: {{date}}"
+  },
+  "Bobcoins": {
+    "en": "Bobcoins",
+    "es": "Bobcoins"
+  },
+  "{{used}} / {{total}} utilisés": {
+    "en": "{{used}} / {{total}} used",
+    "es": "{{used}} / {{total}} utilizados"
+  },
+  "{{remaining}} restants": {
+    "en": "{{remaining}} remaining",
+    "es": "{{remaining}} restantes"
+  },
+  "Consommation indisponible": {
+    "en": "Usage unavailable",
+    "es": "Consumo no disponible"
+  },
+  "Mis à jour : {{date}}": {
+    "en": "Updated: {{date}}",
+    "es": "Actualizado: {{date}}"
+  },
+  "Usage ICA": {
+    "en": "ICA usage",
+    "es": "Uso ICA"
+  },
+  "{{used}} tokens": {
+    "en": "{{used}} tokens",
+    "es": "{{used}} tokens"
+  },
+  "Aucun usage ICA enregistré.": {
+    "en": "No ICA usage recorded.",
+    "es": "Aún no hay uso ICA."
+  },
+  "Mode d’exécution": {
+    "en": "Execution mode",
+    "es": "Modo de ejecución"
+  },
+  "Choisissez l’isolation appliquée par défaut aux nouveaux chats sur ce Mac.": {
+    "en": "Choose the default isolation for new chats on this Mac.",
+    "es": "Elija el aislamiento predeterminado para los nuevos chats en este Mac."
+  },
+  "Sandbox": {
+    "en": "Sandbox",
+    "es": "Sandbox"
+  },
+  "Isole chaque exécution au workspace : pas d’accès direct au Bureau, Documents ni extensions bureau.": {
+    "en": "Isolate each run to the workspace: no direct Desktop/Documents access or desktop extensions.",
+    "es": "Aísla cada ejecución al workspace: sin acceso directo al Escritorio/Documentos ni extensiones de escritorio."
+  },
+  "Accès direct": {
+    "en": "Direct access",
+    "es": "Acceso directo"
+  },
+  "Travaille directement sur le Mac selon les permissions de tâche et les réglages macOS.": {
+    "en": "Work directly on the Mac according to task permissions and macOS privacy settings.",
+    "es": "Trabaja directamente en el Mac según los permisos de tarea y los ajustes de macOS."
+  },
+  "En accès direct, Bob peut modifier des fichiers réels lorsque les permissions de tâche le permettent.": {
+    "en": "With direct access, Bob can modify real files when task permissions allow it.",
+    "es": "Con acceso directo, Bob puede modificar archivos reales cuando los permisos de tarea lo permiten."
+  },
+  "Le mode d’exécution n’a pas pu être modifié.": {
+    "en": "The execution mode could not be updated.",
+    "es": "No se pudo modificar el modo de ejecución."
+  },
+  "Déconnecter": {
+    "en": "Disconnect",
+    "es": "Desconectar"
+  },
+  "Déconnecter Bob Mobile de ce Mac ?": {
+    "en": "Disconnect Bob Mobile from this Mac?",
+    "es": "¿Desconectar Bob Mobile de este Mac?"
+  },
+  "Confirmer": {
+    "en": "Confirm",
+    "es": "Confirmar"
+  },
+  "Retour": {
+    "en": "Back",
+    "es": "Volver"
+  },
+  "Réessayer": {
+    "en": "Retry",
+    "es": "Reintentar"
+  },
+  "Extensions": {
+    "en": "Extensions",
+    "es": "Extensiones"
+  },
+  "Plugins, skills et intégrations": {
+    "en": "Plugins, skills and integrations",
+    "es": "Plugins, skills e integraciones"
+  },
+  "Gérez les capacités installées sur ce Mac.": {
+    "en": "Manage the capabilities installed on this Mac.",
+    "es": "Gestione las capacidades instaladas en este Mac."
+  },
+  "Intégrés": {
+    "en": "Built-in",
+    "es": "Integrados"
+  },
+  "Personnels": {
+    "en": "Personal",
+    "es": "Personales"
+  },
+  "Favoris": {
+    "en": "Favorites",
+    "es": "Favoritos"
+  },
+  "Récents": {
+    "en": "Recent",
+    "es": "Recientes"
+  },
+  "Activé": {
+    "en": "Enabled",
+    "es": "Activado"
+  },
+  "Désactivé": {
+    "en": "Disabled",
+    "es": "Desactivado"
+  },
+  "Activer": {
+    "en": "Enable",
+    "es": "Activar"
+  },
+  "Désactiver": {
+    "en": "Disable",
+    "es": "Desactivar"
+  },
+  "Détails du plugin": {
+    "en": "Plugin details",
+    "es": "Detalles del plugin"
+  },
+  "Détails du skill": {
+    "en": "Skill details",
+    "es": "Detalles del skill"
+  },
+  "Skills inclus": {
+    "en": "Skills inside",
+    "es": "Skills incluidos"
+  },
+  "Ce pack regroupe des skills spécialisés.": {
+    "en": "This pack groups specialized skills.",
+    "es": "Este pack agrupa skills especializados."
+  },
+  "{{count}} imbriqués": {
+    "en": "{{count}} nested",
+    "es": "{{count}} anidados"
+  },
+  "Retour au pack": {
+    "en": "Back to pack",
+    "es": "Volver al pack"
+  },
+  "Détails de l’intégration": {
+    "en": "Integration details",
+    "es": "Detalles de la integración"
+  },
+  "Capacités": {
+    "en": "Capabilities",
+    "es": "Capacidades"
+  },
+  "Outils disponibles": {
+    "en": "Available tools",
+    "es": "Herramientas disponibles"
+  },
+  "Configuration sur le Mac": {
+    "en": "Configuration on the Mac",
+    "es": "Configuración en el Mac"
+  },
+  "Les clés API, comptes et installations sensibles restent protégés dans Bob Work sur le Mac.": {
+    "en": "API keys, accounts, and sensitive installations stay protected in Bob Work on the Mac.",
+    "es": "Las claves API, cuentas e instalaciones sensibles permanecen protegidas en Bob Work en el Mac."
+  },
+  "Configurée sur le Mac": {
+    "en": "Configured on the Mac",
+    "es": "Configurada en el Mac"
+  },
+  "À configurer sur le Mac": {
+    "en": "Configure on the Mac",
+    "es": "Configurar en el Mac"
+  },
+  "Aucune autorisation supplémentaire.": {
+    "en": "No additional permissions.",
+    "es": "Sin permisos adicionales."
+  },
+  "Aucun outil déclaré.": {
+    "en": "No tools declared.",
+    "es": "No hay herramientas declaradas."
+  },
+  "Version {{version}}": {
+    "en": "Version {{version}}",
+    "es": "Versión {{version}}"
+  },
+  "Version {{version}} disponible": {
+    "en": "Version {{version}} available",
+    "es": "Versión {{version}} disponible"
+  },
+  "Mettre à jour": {
+    "en": "Update",
+    "es": "Actualizar"
+  },
+  "Mise à jour…": {
+    "en": "Updating…",
+    "es": "Actualizando…"
+  },
+  "Plugin mis à jour": {
+    "en": "Plugin updated",
+    "es": "Plugin actualizado"
+  },
+  "La mise à jour n’a pas pu être installée.": {
+    "en": "The update could not be installed.",
+    "es": "No se pudo instalar la actualización."
+  },
+  "Impossible de charger les extensions de Bob Work.": {
+    "en": "Could not load Bob Work extensions.",
+    "es": "No se pudieron cargar las extensiones de Bob Work."
+  },
+  "Ajouter aux favoris": {
+    "en": "Add to favorites",
+    "es": "Añadir a favoritos"
+  },
+  "Retirer des favoris": {
+    "en": "Remove from favorites",
+    "es": "Quitar de favoritos"
+  },
+  "Portée": {
+    "en": "Scope",
+    "es": "Ámbito"
+  },
+  "Compte : {{account}}": {
+    "en": "Account: {{account}}",
+    "es": "Cuenta: {{account}}"
+  },
+  "Connexion disponible sur le Mac": {
+    "en": "Connection available on the Mac",
+    "es": "Conexión disponible en el Mac"
+  },
+  "Autorisations du compte incomplètes": {
+    "en": "Account permissions are incomplete",
+    "es": "Los permisos de la cuenta están incompletos"
+  },
+  "La connexion et la saisie des secrets se font uniquement sur le Mac.": {
+    "en": "Connections and secret entry are only handled on the Mac.",
+    "es": "La conexión y la entrada de secretos solo se realizan en el Mac."
+  },
+  "Dernière utilisation : {{date}}": {
+    "en": "Last used: {{date}}",
+    "es": "Último uso: {{date}}"
+  },
+  "Pas encore utilisé": {
+    "en": "Not used yet",
+    "es": "Aún no utilizado"
+  },
+  "Aucun élément correspondant.": {
+    "en": "No matching items.",
+    "es": "No hay elementos coincidentes."
+  },
+  "L’état du plugin n’a pas pu être modifié.": {
+    "en": "The plugin state could not be changed.",
+    "es": "No se pudo cambiar el estado del plugin."
+  },
+  "L’état du skill n’a pas pu être modifié.": {
+    "en": "The skill state could not be changed.",
+    "es": "No se pudo cambiar el estado del skill."
+  },
+  "Intégré": {
+    "en": "Built-in",
+    "es": "Integrado"
+  },
+  "Personnel": {
+    "en": "Personal",
+    "es": "Personal"
+  },
+  "MCP et APIs": {
+    "en": "MCP and APIs",
+    "es": "MCP y APIs"
+  },
+  "Aucun serveur MCP ou API configuré.": {
+    "en": "No MCP server or API is configured.",
+    "es": "No hay ningún servidor MCP o API configurado."
+  },
+  "Bases de données": {
+    "en": "Databases",
+    "es": "Bases de datos"
+  },
+  "Aucune base de données configurée.": {
+    "en": "No database is configured.",
+    "es": "No hay ninguna base de datos configurada."
+  },
+  "Microphone requis": {
+    "en": "Microphone required",
+    "es": "Se requiere micrófono"
+  },
+  "Autorisez Bob Mobile à utiliser le microphone pour enregistrer un prompt.": {
+    "en": "Allow Bob Mobile to use the microphone to record a prompt.",
+    "es": "Permita que Bob Mobile use el micrófono para grabar un prompt."
+  },
+  "L’enregistrement audio a échoué.": {
+    "en": "Audio recording failed.",
+    "es": "La grabación de audio ha fallado."
+  },
+  "Analyse ce message vocal et réponds à ma demande.": {
+    "en": "Analyze this voice message and respond to my request.",
+    "es": "Analiza este mensaje de voz y responde a mi solicitud."
+  },
+  "Analyse les pièces jointes et réponds à ma demande.": {
+    "en": "Analyze the attachments and respond to my request.",
+    "es": "Analiza los archivos adjuntos y responde a mi solicitud."
+  },
+  "Message vocal": {
+    "en": "Voice message",
+    "es": "Mensaje de voz"
+  },
+  "Arrêter l’enregistrement": {
+    "en": "Stop recording",
+    "es": "Detener la grabación"
+  },
+  "Enregistrer un message vocal": {
+    "en": "Record a voice message",
+    "es": "Grabar un mensaje de voz"
+  },
+  "Enregistrement": {
+    "en": "Recording",
+    "es": "Grabación"
+  },
+  "{{count}} ressource(s) sélectionnée(s)": {
+    "en": "{{count}} resource(s) selected",
+    "es": "{{count}} recurso(s) seleccionado(s)"
+  },
+  "Importer un fichier": {
+    "en": "Import a file",
+    "es": "Importar un archivo"
+  },
+  "Français": {
+    "en": "French",
+    "es": "Francés"
+  },
+  "English": {
+    "en": "English",
+    "es": "English"
+  },
+  "Español": {
+    "en": "Español",
+    "es": "Español"
+  },
+  "Le jeton est conservé dans le stockage sécurisé de l’appareil.": {
+    "en": "The token is kept in secure storage on this device.",
+    "es": "El token se guarda en el almacenamiento seguro del dispositivo."
+  },
+  "Projet créé": {
+    "en": "Project created",
+    "es": "Proyecto creado"
+  },
+  "Impossible de créer le projet.": {
+    "en": "Could not create the project.",
+    "es": "No se pudo crear el proyecto."
+  },
+  "Impossible de créer la conversation.": {
+    "en": "Could not create the conversation.",
+    "es": "No se pudo crear la conversación."
+  },
+  "⌂ Menu": {
+    "en": "⌂ Menu",
+    "es": "⌂ Menú"
+  },
+  "← Précédent": {
+    "en": "← Previous",
+    "es": "← Anterior"
+  },
+  "Suivant →": {
+    "en": "Next →",
+    "es": "Siguiente →"
+  },
+  "Rechercher": {
+    "en": "Search",
+    "es": "Buscar"
+  },
+  "Tout afficher": {
+    "en": "Show all",
+    "es": "Mostrar todo"
+  },
+  "Pièces à envoyer": {
+    "en": "Attachments to send",
+    "es": "Archivos para enviar"
+  },
+  "Choix du prochain message": {
+    "en": "Next message options",
+    "es": "Opciones del próximo mensaje"
+  },
+  "Fournisseur": {
+    "en": "Provider",
+    "es": "Proveedor"
+  },
+  "Capacités du message": {
+    "en": "Message capabilities",
+    "es": "Capacidades del mensaje"
+  },
+  "Intégrations connectées": {
+    "en": "Connected integrations",
+    "es": "Integraciones conectadas"
+  },
+  "Agents, équipes et workflows": {
+    "en": "Agents, teams and workflows",
+    "es": "Agentes, equipos y flujos"
+  },
+  "API configurées": {
+    "en": "Configured APIs",
+    "es": "API configuradas"
+  },
+  "← Autres capacités": {
+    "en": "← Other capabilities",
+    "es": "← Otras capacidades"
+  },
+  "Vider la file": {
+    "en": "Clear queue",
+    "es": "Vaciar cola"
+  },
+  "Annuler la saisie": {
+    "en": "Cancel input",
+    "es": "Cancelar entrada"
+  },
+  "Verifiez avant de confirmer": {
+    "en": "Review before confirming",
+    "es": "Revisar antes de confirmar"
+  },
+  "Vérifiez avant de confirmer": {
+    "en": "Review before confirming",
+    "es": "Revisar antes de confirmar"
+  },
+  "Autoriser l’action demandée": {
+    "en": "Allow the requested action",
+    "es": "Permitir la acción solicitada"
+  },
+  "Refuser l’action demandée": {
+    "en": "Deny the requested action",
+    "es": "Rechazar la acción solicitada"
+  },
+  "Une seule fois": {
+    "en": "Once",
+    "es": "Una vez"
+  },
+  "Toujours": {
+    "en": "Always",
+    "es": "Siempre"
+  },
+  "Dossier sur le Mac": {
+    "en": "Folder on the Mac",
+    "es": "Carpeta en el Mac"
+  },
+  "Étape": {
+    "en": "Step",
+    "es": "Paso"
+  },
+  "Répondez ici, ou utilisez /cancel.": {
+    "en": "Reply here, or use /cancel.",
+    "es": "Responde aquí o usa /cancel."
+  },
+  "Nom du modèle": {
+    "en": "Model name",
+    "es": "Nombre del modelo"
+  },
+  "Nom ou mot-clé à rechercher": {
+    "en": "Name or keyword to search",
+    "es": "Nombre o palabra clave"
+  },
+  "Nouveau contenu du message": {
+    "en": "New message text",
+    "es": "Nuevo texto del mensaje"
+  },
+  "Fichiers plus anciens": {
+    "en": "Older files",
+    "es": "Archivos anteriores"
+  },
+  "Voir le travail": {
+    "en": "View task",
+    "es": "Ver tarea"
+  },
+  "Journal complet, page par page": {
+    "en": "Full paginated log",
+    "es": "Registro completo por páginas"
+  },
+  "Recevoir le fichier / l’image": {
+    "en": "Receive original file",
+    "es": "Recibir archivo original"
+  },
+  "Modifier et renvoyer ce message": {
+    "en": "Edit and resend this message",
+    "es": "Editar y reenviar este mensaje"
+  },
+  "Ouvrir et répondre": {
+    "en": "Open and reply",
+    "es": "Abrir y responder"
+  },
+  "Utiliser ce projet": {
+    "en": "Use this project",
+    "es": "Usar este proyecto"
+  },
+  "Langue de Telegram": {
+    "en": "Telegram language",
+    "es": "Idioma de Telegram"
+  },
+  "Anglais": {
+    "en": "English",
+    "es": "Inglés"
+  },
+  "Espagnol": {
+    "en": "Spanish",
+    "es": "Español"
+  },
+  "Plugins, skills, MCP et bases": {
+    "en": "Plugins, skills, MCP and databases",
+    "es": "Plugins, skills, MCP y bases de datos"
+  },
+  "Journal et fichiers du travail": {
+    "en": "Task log and files",
+    "es": "Registro y archivos de la tarea"
+  },
+  "Accueil": {
+    "en": "Home",
+    "es": "Inicio"
+  },
+  "Suivi des travaux": {
+    "en": "Work progress",
+    "es": "Seguimiento del trabajo"
+  },
+  "À approuver": {
+    "en": "Needs approval",
+    "es": "Por aprobar"
+  },
+  "Planifications": {
+    "en": "Scheduled work",
+    "es": "Trabajos programados"
+  },
+  "Assistant et outils": {
+    "en": "Assistant and tools",
+    "es": "Asistente y herramientas"
+  },
+  "Choisir le modèle": {
+    "en": "Choose model",
+    "es": "Elegir modelo"
+  },
+  "Mode de réponse": {
+    "en": "Response mode",
+    "es": "Modo de respuesta"
+  },
+  "Outils pour vos messages": {
+    "en": "Tools for your messages",
+    "es": "Herramientas para tus mensajes"
+  },
+  "Niveau de raisonnement": {
+    "en": "Reasoning level",
+    "es": "Nivel de razonamiento"
+  },
+  "Changer de moteur": {
+    "en": "Change provider",
+    "es": "Cambiar proveedor"
+  },
+  "Messages en attente": {
+    "en": "Queued messages",
+    "es": "Mensajes en espera"
+  },
+  "Pièces jointes à envoyer": {
+    "en": "Prepared attachments",
+    "es": "Archivos preparados"
+  },
+  "Commandes de l’assistant": {
+    "en": "Assistant commands",
+    "es": "Comandos del asistente"
+  },
+  "Gérer les extensions": {
+    "en": "Manage extensions",
+    "es": "Gestionar extensiones"
+  },
+  "Type de fichier": {
+    "en": "File type",
+    "es": "Tipo de archivo"
+  },
+  "Filtrer par type de fichier": {
+    "en": "Filter by file type",
+    "es": "Filtrar por tipo de archivo"
+  },
+  "Plus récentes": {
+    "en": "Newer",
+    "es": "Más recientes"
+  },
+  "Plus anciennes ›": {
+    "en": "Older ›",
+    "es": "Más antiguas ›"
+  },
+  "Conversations archivées": {
+    "en": "Archived conversations",
+    "es": "Conversaciones archivadas"
+  },
+  "Lire les messages": {
+    "en": "Read messages",
+    "es": "Leer mensajes"
+  },
+  "Gérer cette conversation": {
+    "en": "Manage this conversation",
+    "es": "Gestionar esta conversación"
+  },
+  "Modifier le nom": {
+    "en": "Edit name",
+    "es": "Editar nombre"
+  },
+  "Annuler et revenir": {
+    "en": "Cancel and go back",
+    "es": "Cancelar y volver"
+  },
+  "Utiliser pour le prochain chat": {
+    "en": "Use for the next chat",
+    "es": "Usar en el próximo chat"
+  },
+  "Travailler sans projet": {
+    "en": "Work without a project",
+    "es": "Trabajar sin proyecto"
+  },
+  "IBM Consulting Advantage": {
+    "en": "IBM Consulting Advantage",
+    "es": "IBM Consulting Advantage"
+  },
+  "Ollama sur votre Mac": {
+    "en": "Ollama on your Mac",
+    "es": "Ollama en tu Mac"
+  },
+  "Serveur compatible OpenAI": {
+    "en": "OpenAI-compatible server",
+    "es": "Servidor compatible con OpenAI"
+  },
+  "Travail": {
+    "en": "Work",
+    "es": "Trabajo"
+  },
+  "Détails": {
+    "en": "Details",
+    "es": "Detalles"
+  },
+  "Cartes et itinéraires": {
+    "en": "Maps and routes",
+    "es": "Mapas y rutas"
+  },
+  "Onglets Chrome": {
+    "en": "Chrome tabs",
+    "es": "Pestañas de Chrome"
+  },
+  "Analyse du code": {
+    "en": "Code analysis",
+    "es": "Análisis del código"
+  },
+  "Autorisations des outils": {
+    "en": "Tool permissions",
+    "es": "Permisos de herramientas"
+  },
+  "Accès aux fichiers du Mac": {
+    "en": "Access to Mac files",
+    "es": "Acceso a los archivos del Mac"
+  },
+  "＋ Nouveau chat": {
+    "en": "＋ New chat",
+    "es": "＋ Nuevo chat"
+  },
+  "Lire les fichiers": {
+    "en": "Read files",
+    "es": "Leer archivos"
+  },
+  "Modifier les fichiers": {
+    "en": "Edit files",
+    "es": "Modificar archivos"
+  },
+  "Planning": {
+    "en": "Schedule",
+    "es": "Planificación"
+  },
+  "Par type": {
+    "en": "By type",
+    "es": "Por tipo"
+  },
+  "Accès Mac": {
+    "en": "Mac access",
+    "es": "Acceso Mac"
+  },
+  "Effacer position": {
+    "en": "Clear location",
+    "es": "Borrar ubicación"
+  },
+  "Notifs limitées": {
+    "en": "Limited alerts",
+    "es": "Alertas limitadas"
+  },
+  "Toutes les notifs": {
+    "en": "All alerts",
+    "es": "Todas las alertas"
+  },
+  "Notifs on": {
+    "en": "Alerts on",
+    "es": "Alertas on"
+  },
+  "Notifs off": {
+    "en": "Alerts off",
+    "es": "Alertas off"
+  },
+  "Analyser": {
+    "en": "Scan",
+    "es": "Analizar"
+  },
+  "Objectifs": {
+    "en": "Goals",
+    "es": "Objetivos"
+  },
+  "Ouvrir": {
+    "en": "Open",
+    "es": "Abrir"
+  },
+  "Messages": {
+    "en": "Messages",
+    "es": "Mensajes"
+  },
+  "Gérer": {
+    "en": "Manage",
+    "es": "Gestionar"
+  },
+  "Déplacer": {
+    "en": "Move",
+    "es": "Mover"
+  },
+  "Utiliser": {
+    "en": "Use",
+    "es": "Usar"
+  },
+  "Permissions": {
+    "en": "Permissions",
+    "es": "Permisos"
+  },
+  "Favori": {
+    "en": "Favorite",
+    "es": "Favorito"
+  },
+  "Retirer favori": {
+    "en": "Unfavorite",
+    "es": "Quitar favorito"
+  },
+  "‹ Parent": {
+    "en": "‹ Parent",
+    "es": "‹ Padre"
+  },
+  "Plus anciens": {
+    "en": "Older",
+    "es": "Anteriores"
+  },
+  "Dossier isolé": {
+    "en": "Isolated folder",
+    "es": "Carpeta aislada"
+  },
+  "API custom": {
+    "en": "Custom API",
+    "es": "API personalizada"
+  },
+  "Moteur": {
+    "en": "Engine",
+    "es": "Motor"
+  },
+  "Bases": {
+    "en": "Databases",
+    "es": "Bases"
+  },
+  "Options": {
+    "en": "Options",
+    "es": "Opciones"
+  },
+  "Autoriser": {
+    "en": "Allow",
+    "es": "Permitir"
+  },
+  "Journal": {
+    "en": "Log",
+    "es": "Registro"
+  },
+  "Répondre": {
+    "en": "Reply",
+    "es": "Responder"
+  },
+  "Suivre": {
+    "en": "Follow",
+    "es": "Seguir"
+  },
+  "Lancer": {
+    "en": "Start",
+    "es": "Lanzar"
+  },
+  "Parler": {
+    "en": "Chat",
+    "es": "Hablar"
+  },
+  "Pause": {
+    "en": "Pause",
+    "es": "Pausa"
+  },
+  "Exécutions": {
+    "en": "Runs",
+    "es": "Ejecuciones"
+  },
+  "Exécuter": {
+    "en": "Run",
+    "es": "Ejecutar"
+  },
+  "Voir": {
+    "en": "View",
+    "es": "Ver"
+  },
+  "＋ Nouveau": {
+    "en": "＋ New",
+    "es": "＋ Nuevo"
+  },
+  "Nouveau planning": {
+    "en": "New schedule",
+    "es": "Nueva planificación"
+  },
+  "Harnais": {
+    "en": "Harness",
+    "es": "Arnés"
+  },
+  "Commandes": {
+    "en": "Commands",
+    "es": "Comandos"
+  },
+  "Archives": {
+    "en": "Archives",
+    "es": "Archivos"
+  },
+  "Type": {
+    "en": "Type",
+    "es": "Tipo"
+  },
+  "Suggestions": {
+    "en": "Suggestions",
+    "es": "Sugerencias"
+  },
+  "Rappels": {
+    "en": "Reminders",
+    "es": "Recordatorios"
+  },
+  "Travaux": {
+    "en": "Work",
+    "es": "Trabajos"
+  },
+  "Détail": {
+    "en": "Detail",
+    "es": "Detalle"
+  },
+  "Ollama": {
+    "en": "Ollama",
+    "es": "Ollama"
+  },
+  "Bot": {
+    "en": "Bot",
+    "es": "Bot"
+  },
+  "Bot — suggestions & objectifs": {
+    "en": "Bot — suggestions & goals",
+    "es": "Bot — sugerencias y objetivos"
+  },
+  "Suggestions Bot": {
+    "en": "Bot suggestions",
+    "es": "Sugerencias Bot"
+  },
+  "Parler au Bot": {
+    "en": "Talk to Bot",
+    "es": "Hablar con el Bot"
+  },
+  "Travaux délégués": {
+    "en": "Delegated work",
+    "es": "Trabajos delegados"
+  },
+  "Suggestions proactives, pause, objectifs et rappels — distinct de l’Accueil.": {
+    "en": "Proactive suggestions, pause, goals and reminders — not a second Home.",
+    "es": "Sugerencias proactivas, pausa, objetivos y recordatorios — no es un segundo Inicio."
+  },
+  "Oui": {
+    "en": "Yes",
+    "es": "Sí"
+  },
+  "Non": {
+    "en": "No",
+    "es": "No"
+  },
+  "Nouveau chat": {
+    "en": "New chat",
+    "es": "Nuevo chat"
+  },
+  "Aucune conversation sélectionnée": {
+    "en": "No conversation selected",
+    "es": "Ninguna conversación seleccionada"
+  },
+  "modèle configuré": {
+    "en": "configured model",
+    "es": "modelo configurado"
+  },
+  "Écrivez ici pour parler à Bob. Menu : conversations, activité, Bot…": {
+    "en": "Write here to talk to Bob. Menu: conversations, activity, Bot…",
+    "es": "Escriba aquí para hablar con Bob. Menú: conversaciones, actividad, Bot…"
+  },
+  "Écrivez ici pour parler à Bob. Accueil = navigation. Bot = suggestions & objectifs.": {
+    "en": "Write here to talk to Bob. Home = navigation. Bot = suggestions & goals.",
+    "es": "Escriba aquí para hablar con Bob. Inicio = navegación. Bot = sugerencias y objetivos."
+  },
+  "Écrivez ici pour parler à Bob. Accueil = navigation. Dot / Bot (suggestions) reste sur macOS.": {
+    "en": "Write here to talk to Bob. Home = navigation. Dot / Bot (suggestions) stays on macOS.",
+    "es": "Escriba aquí para hablar con Bob. Inicio = navegación. Dot / Bot (sugerencias) permanece en macOS."
+  },
+  "Dot / Bot — macOS uniquement": {
+    "en": "Dot / Bot — macOS only",
+    "es": "Dot / Bot — solo macOS"
+  },
+  "Touchez un échange pour le reprendre.": {
+    "en": "Tap a chat to resume.",
+    "es": "Toque un chat para reanudarlo."
+  },
+  "Restaurez ou consultez un échange archivé.": {
+    "en": "Restore or open an archived chat.",
+    "es": "Restaure o abra un chat archivado."
+  },
+  "Conversations, activité et fichiers par projet.": {
+    "en": "Chats, activity and files by project.",
+    "es": "Chats, actividad y archivos por proyecto."
+  },
+  "Travaux en cours et terminés.": {
+    "en": "Work in progress and done.",
+    "es": "Trabajos en curso y terminados."
+  },
+  "Fichiers produits par Bob.": {
+    "en": "Files produced by Bob.",
+    "es": "Archivos producidos por Bob."
+  },
+  "Travaux planifiés sur votre Mac.": {
+    "en": "Scheduled work on your Mac.",
+    "es": "Trabajos planificados en su Mac."
+  },
+  "Moteurs déjà configurés sur le Mac.": {
+    "en": "Engines already set up on the Mac.",
+    "es": "Motores ya configurados en el Mac."
+  },
+  "Comment Bob traite vos prochains messages.": {
+    "en": "How Bob handles your next messages.",
+    "es": "Cómo Bob trata sus próximos mensajes."
+  },
+  "Plus élevé = plus long.": {
+    "en": "Higher = longer.",
+    "es": "Más alto = más largo."
+  },
+  "Outils cochés pour vos prochains messages.": {
+    "en": "Tools checked for your next messages.",
+    "es": "Herramientas marcadas para sus próximos mensajes."
+  },
+  "Activez, désactivez ou marquez en favori.": {
+    "en": "Enable, disable or favorite.",
+    "es": "Active, desactive o marque como favorito."
+  },
+  "Choisissez une commande, puis envoyez ses infos.": {
+    "en": "Pick a command, then send its details.",
+    "es": "Elija un comando y envíe sus datos."
+  },
+  "Choisissez, puis envoyez les infos.": {
+    "en": "Choose, then send the details.",
+    "es": "Elija y envíe los datos."
+  },
+  "Position : partagez-la via Telegram.": {
+    "en": "Location: share it via Telegram.",
+    "es": "Ubicación: compártala por Telegram."
+  },
+  "Orchestration": {
+    "en": "Orchestration",
+    "es": "Orquestación"
+  },
+  "Réponse attendue": {
+    "en": "Awaiting reply",
+    "es": "Esperando respuesta"
+  },
+  "Active": {
+    "en": "Active",
+    "es": "Activa"
+  },
+  "Envoyé": {
+    "en": "Sent",
+    "es": "Enviado"
+  },
+  "Vérifié": {
+    "en": "Verified",
+    "es": "Verificado"
+  },
+  "À vérifier": {
+    "en": "To verify",
+    "es": "Por verificar"
+  },
+  "À corriger": {
+    "en": "To fix",
+    "es": "Por corregir"
+  },
+  "État non disponible": {
+    "en": "Status unavailable",
+    "es": "Estado no disponible"
+  },
+  "API": {
+    "en": "API",
+    "es": "API"
+  },
+  "Assistant configuré": {
+    "en": "Configured assistant",
+    "es": "Asistente configurado"
+  },
+  "IBM Bob": {
+    "en": "IBM Bob",
+    "es": "IBM Bob"
+  },
+  "configuré par le moteur": {
+    "en": "set by the engine",
+    "es": "definido por el motor"
+  },
+  "à l’ouverture de ce menu": {
+    "en": "when this menu opened",
+    "es": "al abrir este menú"
+  },
+  "Reprendre": {
+    "en": "Resume",
+    "es": "Reanudar"
+  },
+  "Ignorer": {
+    "en": "Dismiss",
+    "es": "Ignorar"
+  },
+  "Demain": {
+    "en": "Tomorrow",
+    "es": "Mañana"
+  },
+  "Écrivez au Bot pour un suivi, une pause ou un état.": {
+    "en": "Write to the Bot for status, pause or follow-up.",
+    "es": "Escriba al Bot para estado, pausa o seguimiento."
+  },
+  "⏸ En pause": {
+    "en": "⏸ Paused",
+    "es": "⏸ En pausa"
+  },
+  "🟢 Actif": {
+    "en": "🟢 Active",
+    "es": "🟢 Activo"
+  },
+  "Recherche": {
+    "en": "Search",
+    "es": "Búsqueda"
+  },
+  "📥 File": {
+    "en": "📥 Queue",
+    "es": "📥 Cola"
+  },
+  "📎 Pièces": {
+    "en": "📎 Files",
+    "es": "📎 Archivos"
+  },
+  "File": {
+    "en": "Queue",
+    "es": "Cola"
+  },
+  "Pièces": {
+    "en": "Files",
+    "es": "Archivos"
+  },
+  "Pourquoi maintenant": {
+    "en": "Why now",
+    "es": "Por qué ahora"
+  },
+  "Sources": {
+    "en": "Sources",
+    "es": "Fuentes"
+  },
+  "Vos prochains messages lui sont adressés. Ex. : suivi, pause, « qu’as-tu retenu ? ».": {
+    "en": "Your next messages go to it. E.g. status, pause, “what did you keep?”.",
+    "es": "Sus próximos mensajes van a él. Ej.: estado, pausa, «¿qué retuviste?»."
+  },
+  "Chaque agent a sa conversation. Le Bot principal coordonne.": {
+    "en": "Each agent has its chat. The main Bot coordinates.",
+    "es": "Cada agente tiene su chat. El Bot principal coordina."
+  },
+  "Aucun objectif. Ex. : « surveille ce dossier et préviens-moi ».": {
+    "en": "No goals yet. E.g. “watch this folder and notify me”.",
+    "es": "Sin objetivos. Ej.: «vigila esta carpeta y avísame»."
+  },
+  "Touchez pour pause / reprise.": {
+    "en": "Tap to pause / resume.",
+    "es": "Toque para pausar / reanudar."
+  },
+  "Menu inconnu.": {
+    "en": "Unknown menu.",
+    "es": "Menú desconocido."
+  },
+  "Saisie annulée.": {
+    "en": "Input cancelled.",
+    "es": "Entrada cancelada."
+  },
+  "Travail lancé. Résultat et accords arriveront ici.": {
+    "en": "Work started. Results and approvals will arrive here.",
+    "es": "Trabajo lanzado. Resultados y aprobaciones llegarán aquí."
+  },
+  "Envoyé. Le résultat (et les accords) reviendront ici.": {
+    "en": "Sent. The result (and approvals) will come back here.",
+    "es": "Enviado. El resultado (y las aprobaciones) volverán aquí."
+  }
+}

@@ -22,6 +22,7 @@ export function ApisTab({
   editKeyedApi,
   cancelPublicApiEdit,
   cancelKeyedApiEdit,
+  pendingApiPreset,
 }: any) {
   const t = useT()
   const dialog = useAppDialog()
@@ -37,6 +38,21 @@ export function ApisTab({
   }
   return (
     <div className="extension-grid integrations-mcp-grid connector-apis-grid">
+      {pendingApiPreset && (
+        <section className="connector-panel connector-pending-api" style={{ gridColumn: '1 / -1' }}>
+          <div>
+            <h3 className="connector-section-title">{t('integrations.pendingApiTitle')}</h3>
+            <p className="settings-note">{t('integrations.pendingApiHint', { name: pendingApiPreset.name })}</p>
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => keyedApiPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            {t('integrations.finishApiSetup')}
+          </button>
+        </section>
+      )}
       {(classified.publicApis.length > 0 || classified.keyedApis.length > 0) && (
         <section className="connector-panel" style={{ gridColumn: '1 / -1' }}>
           <h3 className="connector-section-title">{t('integrations.configuredApis')} <small>{classified.publicApis.length + classified.keyedApis.length}</small></h3>
@@ -74,32 +90,6 @@ export function ApisTab({
           {t('integrations.publicApiHint')}
         </p>
         <AddPublicApiForm publicApiForm={publicApiForm} setPublicApiForm={setPublicApiForm} persistPublicApi={persistPublicApi} cancelEdit={cancelPublicApiEdit} />
-        {classified.publicApis.length > 0 && (
-          <div className="connector-mini-list" style={{ marginTop: 12 }}>
-            <strong>{t('integrations.alreadyConfigured')}</strong>
-            {classified.publicApis.map((server: any) => (
-              <div key={server.name} className={`connector-mini-row${server.lastTest?.ok ? ' is-test-ok' : ''}`}>
-                <span className="connector-mini-name">
-                  {server.name}
-                  <ConnectionOkPastille test={server.lastTest} />
-                </span>
-                <div className="connector-mini-meta">
-                  <ConnectionTestBadge test={server.lastTest} compact />
-                  <button
-                    className="link-btn"
-                    disabled={mcpTestBusy === server.name}
-                    onClick={() => testServerMcp(server.name)}
-                  >
-                    {mcpTestBusy === server.name ? '…' : t('common.test')}
-                  </button>
-                  <button className="link-btn" onClick={() => editPublicApi(server)}>{t('common.edit')}</button>
-                  <button className="danger-link" aria-label={t('integrations.deleteApiLabel', { name: server.name })} onClick={() => void removeApi(server.name)}>{t('common.delete')}</button>
-                  <code>{server.transport}</code>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
       </section>
 
       <section

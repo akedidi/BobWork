@@ -103,10 +103,6 @@ impl ConnectionTestService {
         Ok(records)
     }
 
-    pub fn get(&self, db: &Database, key: &str) -> AppResult<Option<ConnectionTestRecord>> {
-        Ok(self.list(db)?.get(key).cloned())
-    }
-
     pub fn save_record(
         &self,
         db: &Database,
@@ -179,26 +175,6 @@ impl ConnectionTestService {
             saved.push(record);
         }
         Ok(saved)
-    }
-
-    pub fn save_integration_test(
-        &self,
-        db: &Database,
-        integration_id: &str,
-        result: &PluginMcpTestResult,
-    ) -> AppResult<ConnectionTestRecord> {
-        let record = ConnectionTestRecord {
-            id: integration_id.to_string(),
-            name: result.name.clone(),
-            ok: result.ok,
-            message: crate::security::secret_redaction::redact_secrets(&result.message),
-            tools: result.tools.clone(),
-            tested_at: Utc::now().to_rfc3339(),
-            kind: "integration".into(),
-        };
-        self.save_record(db, &Self::integration_key(integration_id), record.clone())?;
-        let _ = self.save_mcp_test(db, result);
-        Ok(record)
     }
 
     fn write_all(

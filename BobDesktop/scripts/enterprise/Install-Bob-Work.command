@@ -22,7 +22,7 @@ P12_PASS_FILE="$HERE/signing/bob-work-apple-development.p12.password"
 WORK_ROOT="${BOB_WORK_INSTALL_DIR:-$HOME/Library/Application Support/BobWork/source-install}"
 BUILD_DIR="$WORK_ROOT/BobDesktop"
 DATA_DIR="$HOME/Library/Application Support/com.bobwork.desktop"
-NODE_VERSION="22.16.0"
+NODE_VERSION="24.21.0"
 PNPM_VERSION="10.11.0"
 
 if [[ ! -f "$ZIP" ]]; then
@@ -144,9 +144,11 @@ ensure_python() {
 ensure_node() {
   step "Node.js ${NODE_VERSION}+"
   if need_cmd node; then
-    local major
-    major="$(node -p "process.versions.node.split('.')[0]")"
-    if [[ "$major" -ge 22 ]]; then
+    local current_version
+    local min_version
+    current_version="$(node -p "process.versions.node")"
+    min_version="$(printf '%s\n%s' "$NODE_VERSION" "$current_version" | sort -V | head -n1)"
+    if [[ "$min_version" == "$NODE_VERSION" ]]; then
       echo "Using $(command -v node) ($(node -v))"
       return 0
     fi

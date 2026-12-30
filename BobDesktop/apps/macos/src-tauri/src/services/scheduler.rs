@@ -2,6 +2,8 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::conversation::{AddMessageInput, CreateConversationInput};
 use crate::models::task::CreateTaskInput;
+use crate::packs::manager::PackManager;
+use crate::packs::workflow::{RejectExternalNodes, RunState, WorkflowEngine};
 use crate::services::bob::{BobRunOptions, BobService, DEFAULT_MAX_TURNS};
 use crate::services::conversation::ConversationService;
 use crate::services::plugin::PluginService;
@@ -238,6 +240,11 @@ impl SchedulerService {
             "UPDATE schedules SET state=?1,updated_at=?2 WHERE id=?3",
             params![state, now, id],
         )?;
+        db.connection().execute(
+            "UPDATE workflow_triggers SET enabled=?1
+             WHERE workflow_id=(SELECT substr(plugin_or_mode,10) FROM schedules WHERE id=?2 AND plugin_or_mode LIKE 'workflow:%')",
+            params![i64::from(state == "active"), id],
+        )?;
         Ok(())
     }
 
@@ -346,6 +353,13 @@ impl SchedulerService {
         app: &tauri::AppHandle<R>,
         schedule: &Schedule,
     ) -> AppResult<String> {
+        if let Some(workflow_id) = schedule
+            .plugin_or_mode
+            .as_deref()
+            .and_then(|value| value.strip_prefix("workflow:"))
+        {
+            return self.launch_workflow(db, app, schedule, workflow_id);
+        }
         let active = self.active_task_sessions(db, &schedule.id)?;
         if !active.is_empty() {
             if schedule.overlap_policy == "cancel_old" {
@@ -363,13 +377,7 @@ impl SchedulerService {
             self.record_failed_launch(db, schedule, &error.to_string())?;
             return Err(error);
         }
-        if !detection.authenticated {
-            let error = AppError::BobAuthFailed(
-                "Aucune clé IBM Bob dans le coffre local. Saisissez-la dans Réglages → IBM Bob Shell avant l’exécution planifiée.".into(),
-            );
-            self.record_failed_launch(db, schedule, &error.to_string())?;
-            return Err(error);
-        }
+        self.require_automation_key(db,schedule,crate::services::bob_auth::automation_source())?;
         let scheduled_plugin_id = schedule
             .plugin_or_mode
             .as_deref()
@@ -465,12 +473,9 @@ impl SchedulerService {
             .map(|id| ProjectService::new().get_by_id(db, id))
             .transpose()?
             .flatten();
-        let mut integration_ids = project
-            .as_ref()
-            .map(|value| value.allowed_integrations.clone())
-            .filter(|values| !values.is_empty())
-            .unwrap_or_else(|| vec!["github".into(), "slack".into(), "monday".into()]);
+        let mut integration_ids = vec!["github".into(), "slack".into(), "monday".into()];
         let mut plugin_hooks = vec![];
+        let mut plugin_manifests = vec![];
         let mut plugin_invocation = None;
         if let Some(plugin) = scheduled_plugin.as_ref() {
             if PluginMcpService::has_servers(&plugin.manifest) {
@@ -526,6 +531,7 @@ impl SchedulerService {
                     .map(|integration| integration.provider.clone()),
             );
             plugin_hooks = PluginExtensionService::new().prepare_hooks(&plugin.manifest)?;
+            plugin_manifests.push(plugin.manifest.clone());
             let slug = plugin
                 .manifest
                 .get("slug")
@@ -571,7 +577,9 @@ impl SchedulerService {
             .app_data_dir()
             .map_err(|error| AppError::Io(error.to_string()))?;
         let workspace_root = crate::services::attachment_staging::resolve_workspace_root(
-            project.as_ref().and_then(|value| value.local_path.as_deref()),
+            project
+                .as_ref()
+                .and_then(|value| value.local_path.as_deref()),
             &app_data_dir,
             &conversation.id,
         )?;
@@ -634,6 +642,10 @@ impl SchedulerService {
             workspace,
             BobRunOptions {
                 sandbox_mode: settings.sandbox_mode,
+                interactive: false,
+                checkpoint_message_id: None,
+                protections: crate::services::bob_protections::BobProtectionOptions::for_run(&settings, project.as_ref()),
+                objective: Some(task.objective.clone()),
                 task_id: Some(task.id.clone()),
                 run_id: Some(task_run.id.clone()),
                 max_turns: Some(DEFAULT_MAX_TURNS),
@@ -643,6 +655,9 @@ impl SchedulerService {
                 attachment_paths: vec![],
                 integration_ids,
                 plugin_hooks,
+                plugin_manifests,
+                pack_agents: vec![],
+                delivery_repair_attempt: 0,
                 resume_task_id: None,
                 trust_workspace,
                 allow_visible_chrome: visible_chrome_requested,
@@ -650,6 +665,14 @@ impl SchedulerService {
                 task_approval: Default::default(),
                 enforce_composer_permissions: false,
                 disable_tool_groups: vec![],
+                agent_provider: if crate::services::ica::is_ica_provider(&settings.agent_provider) {
+                    "ica".into()
+                } else {
+                    "bob".into()
+                },
+                ica_api_url: settings.ica_api_url.clone(),
+                ica_model: settings.ica_default_model.clone(),
+                ica_reasoning_effort: settings.ica_reasoning_effort.clone(),
             },
         ) {
             let _ = db.connection().execute(
@@ -678,6 +701,38 @@ impl SchedulerService {
         Ok(task.id)
     }
 
+    fn launch_workflow<R: tauri::Runtime>(
+        &self,
+        db: &Database,
+        app: &tauri::AppHandle<R>,
+        schedule: &Schedule,
+        workflow_id: &str,
+    ) -> AppResult<String> {
+        let manager = PackManager::from_environment(None, "user").map_err(AppError::Plugin)?;
+        let run = execute_scheduled_workflow(db, &manager, workflow_id, &schedule.id)?;
+        let now = Utc::now().to_rfc3339();
+        let schedule_state = if run.state == RunState::Failed {
+            "failed"
+        } else {
+            "completed"
+        };
+        db.connection().execute(
+            "INSERT INTO schedule_runs
+             (id,schedule_id,scheduled_for,state,ended_at,summary,error,created_at)
+             VALUES (?1,?2,?3,?4,?3,?5,?6,?3)",
+            params![
+                Uuid::new_v4().to_string(),
+                schedule.id,
+                now,
+                schedule_state,
+                format!("Workflow run {}: {:?}", run.id, run.state),
+                run.error,
+            ],
+        )?;
+        let _ = app.emit("workflow-run-updated", &run.id);
+        Ok(run.id)
+    }
+
     fn advance(&self, db: &Database, schedule: &Schedule) -> AppResult<()> {
         let now = Utc::now().to_rfc3339();
         let next = Self::compute_next_run(
@@ -701,6 +756,19 @@ impl SchedulerService {
         Ok(())
     }
 
+    fn require_automation_key(
+        &self,
+        db: &Database,
+        schedule: &Schedule,
+        source: &str,
+    ) -> AppResult<()> {
+        if source == "none" {
+            let error = AppError::BobAuthFailed(crate::services::bob_auth::automation_missing());
+            self.record_failed_launch(db, schedule, &error.to_string())?;
+            return Err(error);
+        }
+        Ok(())
+    }
     fn record_failed_launch(
         &self,
         db: &Database,
@@ -751,6 +819,14 @@ impl SchedulerService {
             params![now,schedule_id],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn next_run_for_expression(
+        expression: &str,
+        timezone: &str,
+        run_at: Option<&str>,
+    ) -> Option<String> {
+        Self::compute_next_run(expression, timezone, run_at)
     }
 
     fn compute_next_run(expression: &str, timezone: &str, run_at: Option<&str>) -> Option<String> {
@@ -860,7 +936,7 @@ impl SchedulerService {
 
         let mut date = local_from.date_naive();
         for _ in 0..400 {
-            if let Some(mut candidate) = Self::local_at_time(tz, date, hour, minute) {
+            if let Some(candidate) = Self::local_at_time(tz, date, hour, minute) {
                 if candidate > from {
                     return Some(candidate);
                 }
@@ -896,6 +972,181 @@ impl SchedulerService {
             created_at: row.get(13)?,
             updated_at: row.get(14)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+    #[test]
+    fn a_missing_automation_key_is_recorded_precisely_and_can_be_retried_after_configuration() {
+        let db = Database::new_in_memory().unwrap();
+        db.run_migrations().unwrap();
+        let scheduler = SchedulerService::new();
+        let schedule = scheduler
+            .create(
+                &db,
+                CreateScheduleInput {
+                    name: "Authentication test".into(),
+                    instructions: "No execution during this test".into(),
+                    project_id: None,
+                    plugin_or_mode: None,
+                    cron_or_event: "daily".into(),
+                    run_at: Some("09:00".into()),
+                    timezone: Some("Europe/Paris".into()),
+                    offline_behavior: None,
+                    overlap_policy: None,
+                },
+            )
+            .unwrap();
+        let error = scheduler
+            .require_automation_key(&db, &schedule, "none")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("BOB_AUTOMATION_API_KEY_MISSING"));
+        assert!(error.contains("SSO interactive ne remplace pas cette clé"));
+        let runs = scheduler.get_runs(&db, &schedule.id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].state, "failed");
+        assert_eq!(runs[0].error.as_deref(), Some(error.as_str()));
+        assert!(runs[0].task_id.is_none());
+        assert!(scheduler
+            .require_automation_key(&db, &schedule, "vault")
+            .is_ok());
+        assert_eq!(scheduler.get_runs(&db, &schedule.id).unwrap().len(), 1);
+    }
+}
+
+
+fn execute_scheduled_workflow(
+    db: &Database,
+    manager: &PackManager,
+    workflow_id: &str,
+    schedule_id: &str,
+) -> AppResult<crate::packs::workflow::WorkflowRun> {
+    let graph = crate::commands::pack::installed_graph(manager, workflow_id)?;
+    WorkflowEngine::validate_executable(&graph, &[])
+        .map_err(|errors| AppError::ValidationFailed(errors.join("; ")))?;
+    if graph.nodes.iter().any(|node| {
+        matches!(
+            node.kind,
+            crate::packs::workflow::WorkflowNodeKind::Approval
+                | crate::packs::workflow::WorkflowNodeKind::HumanInput
+        )
+    }) {
+        return Err(AppError::ValidationFailed(
+            "Un workflow planifié ne peut pas demander une approbation ou une saisie humaine; lancez-le depuis l’interface pour conserver un point de reprise explicite."
+                .into(),
+        ));
+    }
+    let run = WorkflowEngine::new(manager.home())
+        .start(
+            &graph,
+            serde_json::json!({"trigger": "schedule", "scheduleId": schedule_id}),
+            &mut RejectExternalNodes,
+        )
+        .map_err(AppError::Plugin)?;
+    crate::commands::pack::project_workflow_run(db, &run)?;
+    Ok(run)
+}
+
+#[cfg(test)]
+mod capability_pack_schedule_tests {
+    use super::*;
+    use crate::packs::model::InstallSelection;
+
+    #[test]
+    fn scheduler_executes_an_installed_deterministic_workflow() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = PackManager::for_test_home(home.path().to_path_buf());
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/open-workflow-pack");
+        let resolved = manager.resolve(fixture.to_str().unwrap()).unwrap();
+        manager
+            .install(
+                &resolved,
+                &InstallSelection {
+                    profile: "core".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let workflow_id = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .flat_map(|pack| pack.components)
+            .find(|component| {
+                component.kind == crate::packs::model::ComponentKind::Workflow
+                    && component.compatibility.level
+                        != crate::packs::model::CompatibilityLevel::Unsupported
+                    && component.name.contains("deterministic")
+            })
+            .unwrap()
+            .id;
+        let db = Database::new_in_memory().unwrap();
+        db.run_migrations().unwrap();
+
+        let run = execute_scheduled_workflow(&db, &manager, &workflow_id, "schedule-test")
+            .expect("scheduled workflow must execute");
+
+        assert_eq!(run.state, RunState::Completed);
+        assert_eq!(run.input["trigger"], "schedule");
+        let persisted: String = db
+            .connection()
+            .query_row(
+                "SELECT state FROM workflow_runs WHERE id=?1",
+                params![run.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted, "completed");
+    }
+
+    #[test]
+    fn scheduler_rejects_workflows_that_need_human_approval() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = PackManager::for_test_home(home.path().to_path_buf());
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/open-workflow-pack");
+        let resolved = manager.resolve(fixture.to_str().unwrap()).unwrap();
+        manager
+            .install(
+                &resolved,
+                &InstallSelection {
+                    profile: "core".into(),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        let workflow_id = manager
+            .list()
+            .unwrap()
+            .into_iter()
+            .flat_map(|pack| pack.components)
+            .find(|component| {
+                component.kind == crate::packs::model::ComponentKind::Workflow
+                    && component.compatibility.level
+                        != crate::packs::model::CompatibilityLevel::Unsupported
+                    && component.name.contains("approval")
+            })
+            .unwrap()
+            .id;
+        let db = Database::new_in_memory().unwrap();
+        db.run_migrations().unwrap();
+
+        let error = execute_scheduled_workflow(&db, &manager, &workflow_id, "schedule-test")
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("approbation"));
+        let persisted: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM workflow_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(persisted, 0);
     }
 }
 

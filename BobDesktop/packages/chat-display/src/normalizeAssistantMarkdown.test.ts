@@ -56,6 +56,23 @@ test('does not rewrite Markdown examples inside fenced code blocks', () => {
   assert.equal(normalizeAssistantMarkdown(code), code)
 })
 
+test('renders complete tables wrapped in a Markdown fence as document content', () => {
+  const fenced = [
+    '### `recap_extracteurs_ios.md`',
+    '```markdown',
+    '# Récapitulatif',
+    '',
+    '| Fournisseur | Statut |',
+    '| :--- | :--- |',
+    '| Rabbitstream | ✅ Ajouté |',
+    '```',
+  ].join('\n')
+
+  const repaired = normalizeAssistantMarkdown(fenced)
+  assert.doesNotMatch(repaired, /```markdown/)
+  assert.match(repaired, /\| Fournisseur \| Statut \|\n\| :--- \| :--- \|/)
+})
+
 test('does not count escaped or inline-code pipes as extra columns', () => {
   const repaired = normalizeAssistantMarkdown(
     '| Commande \\| alias | Résultat |\n| --- | --- |\n| `a | b` | ok |',

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { FolderOpen } from 'lucide-react'
 import {
-  deleteSkill, getSkills, saveSkill, setSkillEnabled,
+  deleteSkill, getSkills, openPreviewResource, saveSkill, setSkillEnabled,
 } from '../lib/ipc'
 import { PluginIcon, resolveSkillIcon } from '../components/PluginIcon'
 import { LoadErrorBanner } from '../components/LoadErrorBanner'
 import { errorMessage } from '../lib/errorMessage'
-import { isBuiltinSkill, sortSkillsForDisplay } from '../lib/builtinCatalog'
+import { groupSkillsForDisplay, isBuiltinSkill, isIcaSkill, sortSkillsForDisplay } from '../lib/builtinCatalog'
 import { formatCatalogDate } from '../lib/formatDate'
 import type { WorkspaceSkill } from '@bob-work/shared-types'
 import { useT } from '../i18n'
@@ -15,19 +16,21 @@ import { useAppDialog } from '../components/AppDialog'
 import { useTransientStatus } from '../hooks/useTransientStatus'
 
 type SkillPanel = 'closed' | 'detail' | 'editor'
+type SkillFilter = 'all' | 'personal' | 'ica' | 'builtin'
 
 const skillKey = (skill: WorkspaceSkill) => `${skill.scope}:${skill.slug}`
-const scopeLabel = (scope: string) => ({
-  'global-bob': 'Bob · Personnel',
-  'global-agents': 'Agents · Personnel',
-  'global-claude': 'SKILL.md · Personnel',
-  'workspace-bob': 'Bob · Projet',
-  'workspace-agents': 'Agents · Projet',
-  'workspace-claude': 'SKILL.md · Projet',
+const scopeLabel = (scope: string, t: (key: any) => string) => ({
+  'global-bob': 'Bob · Personal',
+  'global-agents': 'Agents · Personal',
+  'global-claude': 'SKILL.md · Personal',
+  'global-ica': 'ICA',
+  'workspace-bob': 'Bob · Project',
+  'workspace-agents': 'Agents · Project',
+  'workspace-claude': 'SKILL.md · Project',
 }[scope] ?? scope)
 
-const skillScopeLabel = (skill: WorkspaceSkill) =>
-  isBuiltinSkill(skill) ? 'Bob · Intégré' : scopeLabel(skill.scope)
+const skillScopeLabel = (skill: WorkspaceSkill, t: (key: any) => string) =>
+  isIcaSkill(skill) ? t('skills.scopeIca') : isBuiltinSkill(skill) ? t('skills.scopeBuiltin') : scopeLabel(skill.scope, t)
 
 /** Personal Bob skills can be deleted from the list; built-ins and nested children cannot. */
 const canDeleteSkill = (skill: WorkspaceSkill) =>
@@ -47,13 +50,10 @@ function childCount(skill: WorkspaceSkill) {
   return skill.childSkills?.length ?? 0
 }
 
-const CREATE_SKILL_PROMPT =
-  '@skill:skill-creator Crée avec moi un skill personnel Bob Work (pas un plugin agentique). '
-  + 'Demande-moi l’objectif, le moment d’utilisation et les consignes, puis écris le fichier localement.'
+function skillPackagePath(skill: WorkspaceSkill): string {
+  return skill.sourcePath.replace(/[\\/][^\\/]+$/, '') || skill.sourcePath
+}
 
-const IMPORT_SKILL_PROMPT =
-  '@skill:skill-creator Aide-moi à rapatrier un skill open-source (SKILL.md) dans Bob Work '
-  + '(URL GitHub ou fichier local). Adapte-le au format Bob personnel sans écraser un skill existant.'
 
 export default function ExtensionsView() {
   const t = useT()
@@ -69,6 +69,7 @@ export default function ExtensionsView() {
   const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null)
   const [skillPanel, setSkillPanel] = useState<SkillPanel>('closed')
   const [skillSearch, setSkillSearch] = useState('')
+  const [skillFilter, setSkillFilter] = useState<SkillFilter>('all')
   const [togglingSkill, setTogglingSkill] = useState<string | null>(null)
   const [status, setStatus] = useTransientStatus(3000)
 
@@ -115,11 +116,31 @@ export default function ExtensionsView() {
     if (!selectedSkill?.parentSlug) return null
     return skills.find(skill => skill.slug === selectedSkill.parentSlug) ?? null
   }, [selectedSkill, skills])
+  const skillFilterAvailability = useMemo(() => {
+    const topLevel = skills.filter(skill => !skill.parentSlug)
+    return {
+      personal: topLevel.some(skill => !isIcaSkill(skill) && !isBuiltinSkill(skill)),
+      ica: topLevel.some(skill => isIcaSkill(skill)),
+      builtin: topLevel.some(skill => isBuiltinSkill(skill) && !isIcaSkill(skill)),
+    }
+  }, [skills])
+
+  useEffect(() => {
+    if (skillFilter === 'all') return
+    if (!skillFilterAvailability[skillFilter]) setSkillFilter('all')
+  }, [skillFilter, skillFilterAvailability])
+
   const visibleSkills = useMemo(() => {
     const query = skillSearch.trim().toLocaleLowerCase()
     const topLevel = skills.filter(skill => !skill.parentSlug)
+    const byKind = topLevel.filter(skill => {
+      if (skillFilter === 'personal') return !isIcaSkill(skill) && !isBuiltinSkill(skill)
+      if (skillFilter === 'ica') return isIcaSkill(skill)
+      if (skillFilter === 'builtin') return isBuiltinSkill(skill) && !isIcaSkill(skill)
+      return true
+    })
     const filtered = query
-      ? topLevel.filter(skill => {
+      ? byKind.filter(skill => {
           const haystack = [
             skill.name,
             skill.description,
@@ -128,9 +149,10 @@ export default function ExtensionsView() {
           ].join(' ').toLocaleLowerCase()
           return haystack.includes(query)
         })
-      : topLevel
+      : byKind
     return sortSkillsForDisplay(filtered)
-  }, [skillSearch, skills])
+  }, [skillFilter, skillSearch, skills])
+  const visibleSections = useMemo(() => groupSkillsForDisplay(visibleSkills), [visibleSkills])
 
   const openSkillDetail = (skill: WorkspaceSkill) => {
     setSelectedSkillKey(skillKey(skill))
@@ -141,7 +163,7 @@ export default function ExtensionsView() {
     setSkillPanel('closed')
     useAppStore.getState().setBuilderSession({
       kind: 'skill_builder',
-      brief: initialPrompt || CREATE_SKILL_PROMPT,
+      brief: initialPrompt || t('skills.createPrompt'),
       guided: false,
     })
     navigate('/chat', { state: { mode: 'skill_builder', ...(initialPrompt ? { initialPrompt } : {}) } })
@@ -167,6 +189,14 @@ export default function ExtensionsView() {
     setSkillForm({ slug: '', description: '', content: '' })
   }
 
+  const openSkillFolder = async (skill: WorkspaceSkill) => {
+    try {
+      await openPreviewResource(skillPackagePath(skill))
+    } catch (error) {
+      setStatus(errorMessage(error, t('skills.openFolderFailed')))
+    }
+  }
+
   const persistSkill = async () => {
     setStatus('')
     try {
@@ -176,7 +206,7 @@ export default function ExtensionsView() {
       setSkillForm({ slug: '', description: '', content: '' })
       setEditingSkill(null)
       setSkillPanel('detail')
-      setStatus('Skill enregistré. Il est disponible dans le prompt avec @skill:nom.')
+      setStatus(t('skills.savedStatus'))
     } catch (error) { setStatus(errorMessage(error)) }
   }
 
@@ -203,7 +233,7 @@ export default function ExtensionsView() {
         enabled,
         workspaceRootForSkill(skill),
       )
-      setStatus(`${skill.name} est maintenant ${enabled ? 'activé' : 'désactivé'}.`)
+      setStatus(enabled ? t('skills.enabledStatus', { name: skill.name }) : t('skills.disabledStatus', { name: skill.name }))
     } catch (error) {
       setSkills(current => patchTree(current, !enabled))
       setStatus(errorMessage(error))
@@ -222,36 +252,59 @@ export default function ExtensionsView() {
         closeSkillPanel()
       }
       await load()
-      setStatus(`${skill.name} a été supprimé.`)
+      setStatus(t('skills.deletedStatus', { name: skill.name }))
     } catch (error) {
       setStatus(errorMessage(error))
     }
   }
 
   return <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-    <div className="topbar titlebar-drag" data-tauri-drag-region><strong>{t('skills.title')}</strong></div>
+    <div className="topbar titlebar-drag" data-tauri-drag-region>
+      <strong>{t('skills.title')}</strong>
+      <div className="titlebar-no-drag" style={{ marginLeft: 'auto', display: 'flex', gap: 7 }}>
+        <button type="button" className="secondary-btn" onClick={() => startSkillChat(t('skills.importPrompt'))}>{t('skills.importSkill')}</button>
+        <button type="button" className="secondary-btn" onClick={openCreateSkill}>{t('skills.formButton')}</button>
+        <button className="btn-primary" onClick={() => startSkillChat()}>{t('skills.newSkill')}</button>
+      </div>
+    </div>
     <LoadErrorBanner error={loadError} onRetry={() => { setLoading(true); void load() }} fallback={t('skills.loadFailed')} />
     <div className="extensions-content">
       <div className={`skills-workspace ${skillPanel !== 'closed' ? 'has-panel' : ''}`}>
         <section className="skills-browser">
           <div className="skills-toolbar">
-            <div><h2>{t('skills.title')}</h2><small>{skills.filter(skill => !skill.parentSlug && skill.enabled).length} activés sur {skills.filter(skill => !skill.parentSlug).length}</small></div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button type="button" className="secondary-btn" onClick={() => startSkillChat(IMPORT_SKILL_PROMPT)}>Importer un skill</button>
-              <button type="button" className="secondary-btn" onClick={openCreateSkill}>Formulaire</button>
-              <button className="btn-primary" onClick={() => startSkillChat()}>+ Nouveau skill</button>
+            <div><h2>{t('skills.title')}</h2><small>{t('skills.enabledCount', { enabled: skills.filter(skill => !skill.parentSlug && skill.enabled).length, total: skills.filter(skill => !skill.parentSlug).length })}</small></div>
+            <div className="skills-filter-pills" role="toolbar" aria-label={t('skills.title')}>
+              {([
+                ['all', 'skills.filterAll', true],
+                ['personal', 'skills.filterPersonal', skillFilterAvailability.personal],
+                ['ica', 'skills.filterIca', skillFilterAvailability.ica],
+                ['builtin', 'skills.filterBuiltin', skillFilterAvailability.builtin],
+              ] as const).filter(([, , visible]) => visible).map(([value, labelKey]) => (
+                <button
+                  type="button"
+                  className={`filter-pill ${skillFilter === value ? 'active' : ''}`}
+                  key={value}
+                  aria-pressed={skillFilter === value}
+                  onClick={() => setSkillFilter(value)}
+                >
+                  {t(labelKey)}
+                </button>
+              ))}
             </div>
           </div>
           <div className="skill-search-wrap">
             <span aria-hidden="true">⌕</span>
-            <input value={skillSearch} onChange={event => setSkillSearch(event.target.value)} placeholder="Rechercher un skill" aria-label="Rechercher un skill" />
+            <input value={skillSearch} onChange={event => setSkillSearch(event.target.value)} placeholder={t('skills.searchPlaceholder')} aria-label={t('skills.searchPlaceholder')} />
           </div>
           <p className="skills-help">
-            « + Nouveau skill » ouvre le chat : décrivez l’idée, Bob écrit le `SKILL.md`. Le formulaire et l’import depuis GitHub restent optionnels.
-            Le badge <strong>Intégré</strong> marque les skills natifs — ils ne peuvent pas être supprimés.
+            {t('skills.helpChat')}{' '}
+            {t('skills.helpBuiltin')}
           </p>
           <div className="skills-list">
-            {loadError ? null : loading ? <div className="task-empty">Chargement…</div> : visibleSkills.length === 0 ? <div className="task-empty">{skills.length === 0 ? t('skills.empty') : t('skills.noneFound')}</div> : visibleSkills.map(skill => {
+            {loadError ? null : loading ? <div className="task-empty">{t('common.loading')}</div> : visibleSkills.length === 0 ? <div className="task-empty">{skills.length === 0 ? t('skills.empty') : t('skills.noneFound')}</div> : visibleSections.map(section => (
+              <div className="skills-list-section" key={section.id} data-testid={`skill-section-${section.id}`}>
+                <h3 className="skills-list-section-title">{t(section.titleKey)}</h3>
+                {section.skills.map(skill => {
               const key = skillKey(skill)
               const deletable = canDeleteSkill(skill)
               return <div className={`skill-list-row ${selectedSkillKey === key || selectedSkill?.parentSlug === skill.slug ? 'selected' : ''} ${skill.enabled ? '' : 'disabled'}`} key={key}>
@@ -260,8 +313,8 @@ export default function ExtensionsView() {
                   <span className="skill-row-copy"><strong>{skill.name}</strong><small>{skill.description || 'Aucune description'}</small></span>
                   <span className="skill-row-badges">
                     {childCount(skill) > 0 ? <span className="skill-nested-badge">{t('skills.nestedCount', { count: childCount(skill) })}</span> : null}
-                    {isBuiltinSkill(skill) ? <span className="skill-builtin-badge">Intégré</span> : null}
-                    <span className="skill-scope-badge">{skillScopeLabel(skill)}</span>
+                    {isBuiltinSkill(skill) && !isIcaSkill(skill) ? <span className="skill-builtin-badge">{t('skills.builtinBadge')}</span> : null}
+                    <span className="skill-scope-badge">{skillScopeLabel(skill, t)}</span>
                   </span>
                 </button>
                 {deletable && (
@@ -278,19 +331,24 @@ export default function ExtensionsView() {
                     Supprimer
                   </button>
                 )}
-                <label className="skill-switch" title={skill.enabled ? 'Désactiver' : 'Activer'}>
-                  <input type="checkbox" checked={skill.enabled} disabled={togglingSkill === key} aria-label={`${skill.enabled ? 'Désactiver' : 'Activer'} le skill ${skill.name}`} onChange={event => void toggleSkill(skill, event.target.checked)} />
+                <label className="skill-switch" title={skill.enabled ? t('common.disable') : t('common.enable')}>
+                  <input type="checkbox" checked={skill.enabled} disabled={togglingSkill === key} aria-label={t('skills.toggleSkill', { action: skill.enabled ? t('common.disable') : t('common.enable'), name: skill.name })} onChange={event => void toggleSkill(skill, event.target.checked)} />
                   <span aria-hidden="true" />
                 </label>
               </div>
             })}
+              </div>
+            ))}
           </div>
         </section>
 
-        {skillPanel === 'detail' && selectedSkill && <aside className="skill-detail-panel" aria-label={`Détails du skill ${selectedSkill.name}`}>
+        {skillPanel === 'detail' && selectedSkill && <aside className="skill-detail-panel" aria-label={t('skills.detailAria', { name: selectedSkill.name })}>
           <div className="skill-panel-heading">
-            <div className="skill-detail-title"><PluginIcon icon={resolveSkillIcon(selectedSkill)} size="lg" className="skill-row-icon" /><div><h2>{selectedSkill.name}{isBuiltinSkill(selectedSkill) ? <span className="skill-builtin-badge">Intégré</span> : null}</h2><small>{selectedSkill.slug}</small></div></div>
-            <button className="icon-btn" aria-label="Fermer les détails" onClick={closeSkillPanel}>×</button>
+            <div className="skill-detail-title"><PluginIcon icon={resolveSkillIcon(selectedSkill)} size="lg" className="skill-row-icon" /><div><h2>{selectedSkill.name}{isIcaSkill(selectedSkill) ? <span className="skill-builtin-badge">ICA</span> : isBuiltinSkill(selectedSkill) ? <span className="skill-builtin-badge">{t('skills.builtinBadge')}</span> : null}</h2><small>{selectedSkill.slug}</small></div></div>
+            <div className="skill-panel-heading-actions">
+              <button className="icon-btn" title={t('skills.openFolder')} aria-label={t('skills.openFolder')} onClick={() => void openSkillFolder(selectedSkill)}><FolderOpen size={16} aria-hidden="true" /></button>
+              <button className="icon-btn" aria-label={t('skills.closeDetails')} onClick={closeSkillPanel}>×</button>
+            </div>
           </div>
           {parentOfSelected ? (
             <button type="button" className="skill-parent-link" onClick={() => openSkillDetail(parentOfSelected)}>
@@ -298,18 +356,18 @@ export default function ExtensionsView() {
             </button>
           ) : null}
           <div className="skill-detail-status">
-            <div><strong>{selectedSkill.enabled ? 'Activé' : 'Désactivé'}</strong><small>{selectedSkill.enabled ? 'Bob peut utiliser ce skill.' : 'Bob n’utilisera pas ce skill.'}</small></div>
+            <div><strong>{selectedSkill.enabled ? t('skills.enabledLabel') : t('skills.disabledLabel')}</strong><small>{selectedSkill.enabled ? t('skills.enabledHint') : t('skills.disabledHint')}</small></div>
             <label className="skill-switch">
-              <input type="checkbox" checked={selectedSkill.enabled} disabled={togglingSkill === skillKey(selectedSkill)} aria-label={`${selectedSkill.enabled ? 'Désactiver' : 'Activer'} le skill ${selectedSkill.name}`} onChange={event => void toggleSkill(selectedSkill, event.target.checked)} />
+              <input type="checkbox" checked={selectedSkill.enabled} disabled={togglingSkill === skillKey(selectedSkill)} aria-label={t('skills.toggleSkill', { action: selectedSkill.enabled ? t('common.disable') : t('common.enable'), name: selectedSkill.name })} onChange={event => void toggleSkill(selectedSkill, event.target.checked)} />
               <span aria-hidden="true" />
             </label>
           </div>
           <section className="skill-detail-section"><h3>Description</h3><p>{selectedSkill.description || 'Aucune description.'}</p></section>
           <section className="skill-detail-section"><h3>Source</h3><dl>
-            <div><dt>Type</dt><dd>{selectedSkill.parentSlug ? t('skills.nestedType') : isBuiltinSkill(selectedSkill) ? 'Skill intégré Bob Work (natif, ex. Computer Use / Office)' : 'Skill personnel ou externe'}</dd></div>
+            <div><dt>{t('skills.typeLabel')}</dt><dd>{selectedSkill.parentSlug ? t('skills.nestedType') : isIcaSkill(selectedSkill) ? t('skills.typeIca') : isBuiltinSkill(selectedSkill) ? t('skills.typeBuiltin') : t('skills.typePersonal')}</dd></div>
             {selectedSkill.parentSlug ? <div><dt>{t('skills.parent')}</dt><dd>{selectedSkill.parentSlug}</dd></div> : null}
             {selectedSkill.relativePath ? <div><dt>{t('skills.relativePath')}</dt><dd>{selectedSkill.relativePath}</dd></div> : null}
-            <div><dt>Portée</dt><dd>{skillScopeLabel(selectedSkill)}</dd></div>
+            <div><dt>{t('skills.scopeLabel')}</dt><dd>{skillScopeLabel(selectedSkill, t)}</dd></div>
             {selectedSkill.createdAt ? (
               <div>
                 <dt>{isBuiltinSkill(selectedSkill) ? t('skills.availableSince') : t('skills.createdAt')}</dt>
@@ -345,18 +403,18 @@ export default function ExtensionsView() {
           {canDeleteSkill(selectedSkill) && <div className="skill-panel-actions"><button className="secondary-btn" onClick={() => editSkill(selectedSkill)}>Modifier</button><button className="danger-link" onClick={() => void removeSkill(selectedSkill)}>Supprimer</button></div>}
         </aside>}
 
-        {skillPanel === 'editor' && <aside className="skill-detail-panel skill-editor-panel" aria-label={editingSkill ? 'Modifier le skill' : 'Créer un skill'}>
-          <div className="skill-panel-heading"><div><h2>{editingSkill ? 'Modifier le skill' : 'Skill — formulaire'}</h2><small>{editingSkill ? 'Mettez à jour ses instructions.' : 'Création manuelle. Pour un skill rédigé ou importé par Bob, utilisez « + Nouveau skill ».'}</small></div><button className="icon-btn" aria-label="Fermer l’éditeur" onClick={closeSkillPanel}>×</button></div>
+        {skillPanel === 'editor' && <aside className="skill-detail-panel skill-editor-panel" aria-label={editingSkill ? t('skills.editSkill') : t('skills.createSkill')}>
+          <div className="skill-panel-heading"><div><h2>{editingSkill ? t('skills.editSkill') : t('skills.formTitle')}</h2><small>{editingSkill ? t('skills.formEditHint') : t('skills.formCreateHint')}</small></div><button className="icon-btn" aria-label={t('skills.closeEditor')} onClick={closeSkillPanel}>×</button></div>
           <label>Identifiant<input value={skillForm.slug} disabled={!!editingSkill} onChange={event => setSkillForm(value => ({ ...value, slug: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') }))} placeholder="analyse-contrats" /></label>
           <label>
             Description
             <small style={{ display: 'block', marginTop: 3, color: 'var(--text-muted)', fontWeight: 400 }}>
               En 1–2 phrases : ce que le skill fait pour l’utilisateur.
             </small>
-            <input value={skillForm.description} onChange={event => setSkillForm(value => ({ ...value, description: event.target.value }))} placeholder="Ex. : Relit un contrat et liste les clauses à risque" />
+            <input value={skillForm.description} onChange={event => setSkillForm(value => ({ ...value, description: event.target.value }))} placeholder={t('skills.descriptionPlaceholder')} />
           </label>
-          <label>Instructions<textarea rows={14} value={skillForm.content} onChange={event => setSkillForm(value => ({ ...value, content: event.target.value }))} placeholder="Décris étape par étape ce que Bob doit faire…" /></label>
-          <div className="skill-panel-actions"><button className="btn-primary" disabled={!skillForm.slug || !skillForm.description || !skillForm.content} onClick={() => void persistSkill()}>Enregistrer</button><button className="secondary-btn" onClick={closeSkillPanel}>Retour</button></div>
+          <label>{t('skills.instructionsLabel')}<textarea rows={14} value={skillForm.content} onChange={event => setSkillForm(value => ({ ...value, content: event.target.value }))} placeholder={t('skills.instructionsPlaceholder')} /></label>
+          <div className="skill-panel-actions"><button className="btn-primary" disabled={!skillForm.slug || !skillForm.description || !skillForm.content} onClick={() => void persistSkill()}>{t('common.save')}</button><button className="secondary-btn" onClick={closeSkillPanel}>{t('skills.back')}</button></div>
         </aside>}
       </div>
       {status && <div className="settings-status">{status}</div>}

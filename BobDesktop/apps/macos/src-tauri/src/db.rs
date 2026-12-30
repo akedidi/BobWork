@@ -26,6 +26,8 @@ pub struct DatabaseBackup {
 }
 
 impl Database {
+    pub(crate) fn storage_path(&self) -> Option<&Path> { self.path.as_deref() }
+
     /// Acquire the shared SQLite connection without turning a panic in one
     /// worker into a permanent crash loop for every later task. SQLite writes
     /// are atomic and rusqlite transactions roll back while unwinding, so the
@@ -223,6 +225,22 @@ impl Database {
             ("023", MIGRATION_023_CONVERSATION_PLAN),
             ("024", MIGRATION_024_CONVERSATION_MODE),
             ("025", MIGRATION_025_PLUGIN_VERSION_RETENTION),
+            ("026", MIGRATION_026_CAPABILITY_PACKS_AND_WORKFLOWS),
+            ("027", MIGRATION_027_AGENT_STATES),
+            ("028", MIGRATION_028_PACK_COMPONENT_COMPOSITE_KEY),
+            ("029", MIGRATION_029_WATCHERS),
+            ("030", MIGRATION_030_MOVES),
+            ("031", MIGRATION_031_MOVES_CHAT),
+            ("032", MIGRATION_032_MOVES_NOTE_SCOPE),
+            ("033", MIGRATION_033_BOT_NAMING),
+            ("034", MIGRATION_034_BOT_ATTENTION),
+            ("035", MIGRATION_035_MCP_APPS),
+            ("036", MIGRATION_036_TELEGRAM_REMOTE),
+            ("037", MIGRATION_037_MOVES_TELEMETRY),
+            ("038", MIGRATION_038_MOVES_SUBJECT_MEMORY),
+            ("039", crate::services::checkpoints::SCHEMA),
+            ("040", crate::services::bob_session::SCHEMA),
+            ("041", crate::services::long_work::SCHEMA),
         ];
 
         for (version, sql) in migrations {
@@ -356,7 +374,10 @@ mod backup_tests {
 
         Database::prune_backups(&backup_dir, 1).expect("prune");
         let remaining = Database::list_backups(&backup_dir).expect("list");
-        let names: Vec<_> = remaining.iter().map(|backup| backup.name.as_str()).collect();
+        let names: Vec<_> = remaining
+            .iter()
+            .map(|backup| backup.name.as_str())
+            .collect();
         assert_eq!(
             names,
             vec![
@@ -1301,4 +1322,266 @@ WHERE (plugin_id, version) NOT IN (
     UNION
     SELECT id, available_version FROM plugins WHERE available_version IS NOT NULL
 );
+"#;
+
+// Canonical registries deliberately coexist with the legacy plugin tables.
+// Projections can be rebuilt from pack manifests; workflow run state cannot.
+const MIGRATION_026_CAPABILITY_PACKS_AND_WORKFLOWS: &str = r#"
+CREATE TABLE IF NOT EXISTS capability_packs (
+    id TEXT PRIMARY KEY, schema_version TEXT NOT NULL, version TEXT NOT NULL,
+    source_json TEXT NOT NULL, adapter TEXT NOT NULL, manifest_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1, installed_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pack_components (
+    id TEXT NOT NULL, pack_id TEXT NOT NULL REFERENCES capability_packs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, definition_json TEXT NOT NULL, compatibility TEXT NOT NULL,
+    source_path TEXT, PRIMARY KEY(pack_id, kind, id)
+);
+CREATE INDEX IF NOT EXISTS idx_pack_components_pack_kind ON pack_components(pack_id, kind);
+CREATE TABLE IF NOT EXISTS workflow_definitions (
+    id TEXT PRIMARY KEY, pack_id TEXT REFERENCES capability_packs(id) ON DELETE CASCADE,
+    active_version TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_versions (
+    workflow_id TEXT NOT NULL REFERENCES workflow_definitions(id) ON DELETE CASCADE,
+    version TEXT NOT NULL, dsl_version TEXT, validator_version TEXT,
+    conformance TEXT NOT NULL, graph_json TEXT NOT NULL, source_json TEXT NOT NULL,
+    PRIMARY KEY(workflow_id, version)
+);
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, workflow_version TEXT NOT NULL,
+    parent_run_id TEXT, state TEXT NOT NULL, input_json TEXT NOT NULL,
+    output_json TEXT, error_json TEXT, active_node TEXT, permissions_json TEXT NOT NULL,
+    provider TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cost REAL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL, completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_definition_state ON workflow_runs(workflow_id, state);
+CREATE TABLE IF NOT EXISTS workflow_step_runs (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL,
+    input_json TEXT, output_json TEXT, error_json TEXT, started_at TEXT, completed_at TEXT,
+    UNIQUE(run_id, node_id, attempt)
+);
+CREATE TABLE IF NOT EXISTS workflow_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL, payload_json TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_checkpoints (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL, state_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(run_id, sequence)
+);
+CREATE TABLE IF NOT EXISTS workflow_approvals (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL, state TEXT NOT NULL, request_json TEXT NOT NULL,
+    response_json TEXT, created_at TEXT NOT NULL, decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS workflow_artifacts (
+    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+    step_run_id TEXT, path TEXT NOT NULL, sha256 TEXT NOT NULL, metadata_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_triggers (
+    id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflow_definitions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL, configuration_json TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+    next_run_at TEXT, last_run_at TEXT
+);
+"#;
+
+// Phase B: harness AgentState dual-write beside tasks/messages. Compact JSON
+// columns — no raw tool dumps. One row per task; checkpoints for restart/switch.
+const MIGRATION_027_AGENT_STATES: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_states (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT,
+    task_id TEXT NOT NULL UNIQUE,
+    conversation_id TEXT,
+    run_id TEXT,
+    objective TEXT NOT NULL,
+    constraints_json TEXT NOT NULL DEFAULT '[]',
+    success_criteria_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'running',
+    current_step TEXT,
+    iteration INTEGER NOT NULL DEFAULT 0,
+    current_runtime TEXT,
+    current_model_provider TEXT,
+    plan_json TEXT NOT NULL DEFAULT '{}',
+    observations_json TEXT NOT NULL DEFAULT '{}',
+    artifacts_json TEXT NOT NULL DEFAULT '[]',
+    context_json TEXT NOT NULL DEFAULT '{}',
+    permissions_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_states_conversation ON agent_states(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_agent_states_status ON agent_states(status);
+CREATE TABLE IF NOT EXISTS agent_state_checkpoints (
+    id TEXT PRIMARY KEY,
+    agent_state_id TEXT NOT NULL REFERENCES agent_states(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(agent_state_id, sequence)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_state_checkpoints_state
+    ON agent_state_checkpoints(agent_state_id, sequence);
+"#;
+
+// Component slugs are scoped by pack and kind. Some portable packs expose an
+// agent and a skill under the same slug, so a global primary key on `id`
+// rejects otherwise valid manifests.
+const MIGRATION_028_PACK_COMPONENT_COMPOSITE_KEY: &str = r#"
+DROP TABLE IF EXISTS pack_components_v2;
+CREATE TABLE pack_components_v2 (
+    id TEXT NOT NULL,
+    pack_id TEXT NOT NULL REFERENCES capability_packs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    definition_json TEXT NOT NULL,
+    compatibility TEXT NOT NULL,
+    source_path TEXT,
+    PRIMARY KEY(pack_id, kind, id)
+);
+INSERT OR IGNORE INTO pack_components_v2
+    (id, pack_id, kind, definition_json, compatibility, source_path)
+SELECT id, pack_id, kind, definition_json, compatibility, source_path
+FROM pack_components;
+DROP TABLE pack_components;
+ALTER TABLE pack_components_v2 RENAME TO pack_components;
+CREATE INDEX idx_pack_components_pack_kind ON pack_components(pack_id, kind);
+"#;
+
+const MIGRATION_034_BOT_ATTENTION: &str = r#"
+ALTER TABLE moves_agents ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE moves_attention (
+ id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, kind TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+ first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+ last_notified_at TEXT, notification_count INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0,
+ snoozed_until TEXT
+);
+CREATE INDEX idx_moves_attention_owner ON moves_attention(agent_id,state);
+"#;
+
+const MIGRATION_033_BOT_NAMING: &str = r#"
+UPDATE conversations SET title='Bot'
+WHERE title='Moves' AND id IN (
+ SELECT conversation_id FROM moves_agents WHERE id='primary' AND name='Moves'
+);
+UPDATE moves_agents SET name='Bot' WHERE id='primary' AND name='Moves';
+UPDATE conversations SET title='[Bot]' || substr(title,8)
+WHERE title LIKE '[Moves] %' AND id IN (
+ SELECT conversation_id FROM moves WHERE conversation_id IS NOT NULL
+);
+"#;
+
+const MIGRATION_032_MOVES_NOTE_SCOPE: &str = r#"
+ALTER TABLE moves_notes ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE CASCADE;
+CREATE INDEX idx_moves_notes_scope ON moves_notes(agent_id,project_id);
+"#;
+
+const MIGRATION_031_MOVES_CHAT: &str = r#"
+CREATE TABLE moves_agents (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+ conversation_id TEXT NOT NULL UNIQUE REFERENCES conversations(id), created_at TEXT NOT NULL
+);
+ALTER TABLE move_goals ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'primary';
+CREATE TABLE moves_notes (
+ id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, content TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE moves_sources (
+ id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ path TEXT NOT NULL, label TEXT NOT NULL, created_at TEXT NOT NULL,
+ UNIQUE(agent_id,path)
+);
+CREATE TABLE moves_deliveries (
+ id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, move_id TEXT,
+ message_id TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL
+);
+CREATE TABLE moves_requests (
+ id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, operation TEXT NOT NULL,
+ target_id TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', created_at TEXT NOT NULL
+);
+"#;
+
+const MIGRATION_030_MOVES: &str = r#"
+CREATE TABLE moves_settings (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+CREATE TABLE move_goals (
+ id TEXT PRIMARY KEY, config TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE moves (
+ id TEXT PRIMARY KEY, dedupe_key TEXT NOT NULL, payload TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('suggested','snoozed','dismissed','starting','running','needs_approval','completed','failed','cancelled')),
+ feedback TEXT, snoozed_until TEXT, conversation_id TEXT, task_id TEXT,
+ result TEXT, error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX moves_dedupe ON moves(dedupe_key,created_at);
+CREATE INDEX moves_state ON moves(state,created_at DESC);
+CREATE TABLE move_evaluations (
+ id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT NOT NULL,
+ fingerprint TEXT NOT NULL, revision INTEGER NOT NULL,
+ produced INTEGER NOT NULL DEFAULT 0, error TEXT,
+ revisit_minutes INTEGER NOT NULL DEFAULT 180,
+ created_at TEXT NOT NULL, ended_at TEXT
+);
+CREATE UNIQUE INDEX moves_one_discovery ON move_evaluations((1)) WHERE state='running';
+"#;
+
+const MIGRATION_029_WATCHERS: &str = r#"
+CREATE TABLE watchers (
+ id TEXT PRIMARY KEY, name TEXT NOT NULL, config TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('active','paused')),
+ last_event_at TEXT, last_triggered_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE watcher_runs (
+ id TEXT PRIMARY KEY, watcher_id TEXT NOT NULL REFERENCES watchers(id) ON DELETE CASCADE,
+ event_id TEXT NOT NULL, event TEXT NOT NULL, snapshot TEXT NOT NULL,
+ state TEXT NOT NULL, is_test INTEGER NOT NULL DEFAULT 0,
+ conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL,
+ task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+ reason TEXT, created_at TEXT NOT NULL, ended_at TEXT,
+ UNIQUE(watcher_id,event_id)
+);
+CREATE INDEX idx_watcher_runs_queue ON watcher_runs(state,created_at);
+CREATE INDEX idx_watcher_runs_watcher ON watcher_runs(watcher_id,created_at DESC);
+"#;
+
+// Host-generated references cannot be invented by model output or imported
+// conversation traces. Credentials and untrusted HTML are never persisted here.
+const MIGRATION_036_TELEGRAM_REMOTE: &str = r#"
+CREATE TABLE telegram_remote (
+ id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
+ bot_username TEXT, user_id INTEGER, chat_id INTEGER, user_label TEXT,
+ update_offset INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO telegram_remote(id) VALUES(1);
+CREATE TABLE telegram_conversations (conversation_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, subscribed_at TEXT NOT NULL);
+CREATE TABLE telegram_deliveries (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
+"#;
+
+const MIGRATION_038_MOVES_SUBJECT_MEMORY: &str = r#"
+ALTER TABLE moves_notes ADD COLUMN scope_label TEXT;
+CREATE INDEX idx_moves_notes_subject ON moves_notes(agent_id,scope_label);
+"#;
+
+const MIGRATION_037_MOVES_TELEMETRY: &str = r#"
+CREATE TABLE moves_telemetry (
+ day TEXT PRIMARY KEY,
+ quiet_evaluations INTEGER NOT NULL DEFAULT 0,
+ proposals INTEGER NOT NULL DEFAULT 0,
+ tips INTEGER NOT NULL DEFAULT 0,
+ digests INTEGER NOT NULL DEFAULT 0,
+ silences INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
+const MIGRATION_035_MCP_APPS: &str = r#"
+CREATE TABLE mcp_app_instances (
+ id TEXT PRIMARY KEY,
+ conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ descriptor TEXT NOT NULL,
+ created_at TEXT NOT NULL
+);
+CREATE INDEX idx_mcp_app_conversation ON mcp_app_instances(conversation_id);
 "#;

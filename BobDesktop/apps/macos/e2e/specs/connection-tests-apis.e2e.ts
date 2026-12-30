@@ -137,7 +137,7 @@ describe('Bob Work — tests de connexion (APIs, MCP, intégrations)', () => {
 
   it('persiste lastTest sur les outils MCP du plugin CTO Investissements', async () => {
     await clickSidebar('Plugins')
-    const ctoRow = $('//div[contains(@class, "skill-list-row")][contains(., "CTO Investissements")]')
+    const ctoRow = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "CTO Investissements")]')
     await ctoRow.waitForDisplayed({ timeout: 10_000 })
     await ctoRow.$('button.skill-row-main').click()
     const panel = $('aside[aria-label="Détails du plugin CTO Investissements"]')

@@ -1332,7 +1332,7 @@ create-dmg \
 - User notification
 - Automatic or manual install
 
-**Update Manifest** (`latest.json`):
+**Update Manifest** (`latest.json` on github.ibm.com BobWork releases):
 ```json
 {
   "version": "1.0.1",
@@ -1341,15 +1341,17 @@ create-dmg \
   "platforms": {
     "darwin-aarch64": {
       "signature": "...",
-      "url": "https://releases.bobwork.app/BobWork_1.0.1_aarch64.dmg"
+      "url": "https://github.ibm.com/AKedidi/BobWork/releases/download/v1.0.1/Bob.Work_aarch64.app.tar.gz"
     },
     "darwin-x86_64": {
       "signature": "...",
-      "url": "https://releases.bobwork.app/BobWork_1.0.1_x86_64.dmg"
+      "url": "https://github.ibm.com/AKedidi/BobWork/releases/download/v1.0.1/Bob.Work_x64.app.tar.gz"
     }
   }
 }
 ```
+
+Clients poll `https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json`.
 
 ---
 

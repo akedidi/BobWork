@@ -1,3 +1,8 @@
+import { BobFeaturesPanel } from '../components/BobFeaturesPanel'
+import { bobFeatureCopy } from '../bob/copy'
+import { remoteBobBridge } from '../bob/remote'
+import { ThemeSettings } from '../components/ThemeSettings'
+import { ApplicationInfoCard } from '../components/ApplicationInfoCard'
 import { Ionicons } from '@expo/vector-icons'
 import * as Location from 'expo-location'
 import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react'
@@ -7,11 +12,17 @@ import { AppContext } from '../context/AppContext'
 import type { Language } from '../i18n'
 import { formatDateTime, formatNumber } from '../i18n'
 import { modeLabel } from '../labels'
-import { colors, commonStyles } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { Conversation, ConversationItem } from '../types'
+import { mobileCopy } from '../mobileAgent/copy'
 
-export function SettingsScreen({ onOpenExtensions }: { onOpenExtensions: () => void }) {
+export function SettingsScreen({ onOpenExtensions, onOpenMobileAgent }: { onOpenExtensions: () => void; onOpenMobileAgent: () => void }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const { api, bootstrap, usage, connected, connection, disconnect, history, historyError, historyLoading, liveConnected, language, refreshBootstrap, refreshUsage, refreshHistory, setLanguage, t } = useContext(AppContext)
+  const [featuresOpen, setFeaturesOpen] = useState(false)
+  const featuresBridge = useMemo(() => api ? remoteBobBridge(api, undefined, undefined, refreshBootstrap) : null, [api, refreshBootstrap])
   const [archivedItems, setArchivedItems] = useState<ConversationItem[]>([])
   const [archivedLoading, setArchivedLoading] = useState(false)
   const [archivedError, setArchivedError] = useState(false)
@@ -104,10 +115,21 @@ export function SettingsScreen({ onOpenExtensions }: { onOpenExtensions: () => v
       setExecutionBusy(false)
     }
   }
+  const icaSelected = bootstrap?.ica?.ready === true && bootstrap?.ica?.agentProvider === 'ica'
+  const icaUsage = bootstrap?.ica?.usage
+  const icaModels = Object.entries(icaUsage?.byModel ?? {})
   return (
     <View style={commonStyles.screen}>
       <ConnectionStatusBar />
       <ScrollView contentContainerStyle={styles.content}>
+        <ApplicationInfoCard language={language} />
+      {featuresBridge && <><Pressable testID="settings-bob-features" accessibilityRole="button" style={{ padding: 16, minHeight: 48 }} onPress={() => setFeaturesOpen(true)}><Text style={{ color: colors.text }}>{bobFeatureCopy(language).title}</Text></Pressable><BobFeaturesPanel visible={featuresOpen} bridge={featuresBridge} language={language} onClose={() => setFeaturesOpen(false)} /></>}
+
+        <View style={[commonStyles.card, { marginBottom: 18 }]}><ThemeSettings language={language} /></View>
+        <Pressable style={commonStyles.card} onPress={onOpenMobileAgent} accessibilityLabel={mobileCopy(language).title}>
+          <View style={styles.status}><Ionicons name="phone-portrait-outline" size={22} color={colors.accent} /><Text style={styles.connected}>{mobileCopy(language).title}</Text><Ionicons name="chevron-forward" size={18} color={colors.textMuted} /></View>
+          <Text style={styles.help}>{mobileCopy(language).entryDescription}</Text>
+        </Pressable>
         <Text style={styles.section}>{t('remoteConnection')}</Text>
         <View style={commonStyles.card}>
           <View style={styles.status}><View style={[styles.dot, !connected && styles.dotError]} /><Text style={[styles.connected, !connected && styles.unavailable]}>{connected ? t('connected') : t('disconnected')}</Text></View>
@@ -121,13 +143,28 @@ export function SettingsScreen({ onOpenExtensions }: { onOpenExtensions: () => v
           <View style={styles.syncCounts}><SyncCount icon="chatbubbles-outline" value={history?.conversations.length ?? 0} label={t('conversations')} /><SyncCount icon="folder-open-outline" value={history?.projects.length ?? 0} label={t('projects')} /><SyncCount icon="pulse-outline" value={history?.tasks.length ?? 0} label={t('activity')} /></View>
           {history?.syncedAt ? <Text style={styles.help}>{t('lastSync', { date: formatDateTime(history.syncedAt, language) })}</Text> : null}
         </Pressable>
-        <Text style={styles.section}>{t('bobcoins')}</Text>
-        <Pressable style={commonStyles.card} onPress={() => void refreshUsage()}>
-          <View style={styles.status}><View style={[styles.dot, !usage?.available && styles.dotError]} /><Text style={[styles.connected, !usage?.available && styles.unavailable]}>{usage?.available && usage.usedAmount != null && total != null ? t('bobcoinsUsed', { used: amount(usage.usedAmount), total: amount(total) }) : t('bobcoinsUnavailable')}</Text><Ionicons name="refresh" size={18} color={colors.textMuted} /></View>
-          {percent != null ? <View style={styles.usageTrack}><View style={[styles.usageFill, { width: `${percent}%` }]} /></View> : null}
-          {usage?.remainingAmount != null ? <Text style={styles.usageRemaining}>{t('bobcoinsRemaining', { remaining: amount(usage.remainingAmount) })}</Text> : null}
-          {usage?.capturedAt ? <Text style={styles.help}>{t('bobcoinsUpdated', { date: formatDateTime(usage.capturedAt, language) })}</Text> : null}
-        </Pressable>
+        {icaSelected ? (
+          <>
+            <Text style={styles.section}>{t('icaUsage')}</Text>
+            <Pressable style={commonStyles.card} onPress={() => void refreshBootstrap()}>
+              <View style={styles.status}><View style={[styles.dot, !icaUsage?.available && styles.dotError]} /><Text style={[styles.connected, !icaUsage?.available && styles.unavailable]}>{icaUsage?.available && icaUsage.totalTokens != null ? t('icaTokensUsed', { used: amount(icaUsage.totalTokens) }) : t('icaUsageEmpty')}</Text><Ionicons name="refresh" size={18} color={colors.textMuted} /></View>
+              {icaModels.map(([model, item]) => (
+                <Text key={model} style={styles.help}>{model}: {amount(item.totalTokens)}{bootstrap?.ica?.modelWindows?.[model] ? ` · ${amount(bootstrap?.ica?.modelWindows?.[model])}` : ''}</Text>
+              ))}
+              {icaUsage?.capturedAt ? <Text style={styles.help}>{t('bobcoinsUpdated', { date: formatDateTime(icaUsage.capturedAt, language) })}</Text> : null}
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <Text style={styles.section}>{t('bobcoins')}</Text>
+            <Pressable style={commonStyles.card} onPress={() => void refreshUsage()}>
+              <View style={styles.status}><View style={[styles.dot, !usage?.available && styles.dotError]} /><Text style={[styles.connected, !usage?.available && styles.unavailable]}>{usage?.available && usage.usedAmount != null && total != null ? t('bobcoinsUsed', { used: amount(usage.usedAmount), total: amount(total) }) : t('bobcoinsUnavailable')}</Text><Ionicons name="refresh" size={18} color={colors.textMuted} /></View>
+              {percent != null ? <View style={styles.usageTrack}><View style={[styles.usageFill, { width: `${percent}%` }]} /></View> : null}
+              {usage?.remainingAmount != null ? <Text style={styles.usageRemaining}>{t('bobcoinsRemaining', { remaining: amount(usage.remainingAmount) })}</Text> : null}
+              {usage?.capturedAt ? <Text style={styles.help}>{t('bobcoinsUpdated', { date: formatDateTime(usage.capturedAt, language) })}</Text> : null}
+            </Pressable>
+          </>
+        )}
         <Text style={styles.section}>{t('bobStatus')}</Text>
         <Pressable style={commonStyles.card} onPress={() => void refreshBootstrap()}>
           <View style={styles.status}><View style={[styles.dot, !bootstrap?.bobAvailable && styles.dotError]} /><Text style={[styles.connected, !bootstrap?.bobAvailable && styles.unavailable]}>{bootstrap?.bobAvailable ? t('bobAvailable') : t('bobUnavailable')}</Text><Ionicons name="refresh" size={18} color={colors.textMuted} /></View>
@@ -207,10 +244,13 @@ export function SettingsScreen({ onOpenExtensions }: { onOpenExtensions: () => v
 }
 
 function SyncCount({ icon, value, label }: { icon: React.ComponentProps<typeof Ionicons>['name']; value: number; label: string }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   return <View style={styles.syncCount}><Ionicons name={icon} size={18} color={colors.accent} /><Text style={styles.syncValue}>{value}</Text><Text style={styles.syncLabel} numberOfLines={1}>{label}</Text></View>
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   content: { padding: 18 }, section: { color: colors.textMuted, fontSize: 12, fontWeight: '800', textTransform: 'uppercase', letterSpacing: .8, marginTop: 8, marginBottom: 9 },
   status: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 18 }, dot: { width: 8, height: 8, borderRadius: 99, backgroundColor: colors.accent }, dotError: { backgroundColor: colors.danger }, connected: { flex: 1, color: colors.accent, fontWeight: '800', fontSize: 13 }, unavailable: { color: colors.danger },
   label: { color: colors.textMuted, fontSize: 11, marginBottom: 5 }, server: { color: colors.text, fontSize: 14, fontWeight: '700' }, security: { flexDirection: 'row', gap: 8, marginTop: 16, alignItems: 'center' }, securityText: { flex: 1, color: colors.textMuted, fontSize: 12, lineHeight: 17 },

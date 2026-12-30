@@ -1,0 +1,13 @@
+{
+  "type": "function",
+  "function": {
+    "name": "calculate",
+    "description": "Evaluate numeric arithmetic deterministically without shell or filesystem access. Use for totals, budgets, discounts, differences and percentages; do not guess arithmetic. Supports decimal numbers, + - * / and parentheses. Write 10 percent as 10/100. The value field is full precision; rounded2 is rounded to two decimals, not an upper-bound guarantee. This verifies arithmetic only, never source facts or missing tax assumptions.",
+    "parameters": {
+      "type": "object",
+      "properties": { "expression": { "type": "string", "maxLength": 512 } },
+      "required": ["expression"],
+      "additionalProperties": false
+    }
+  }
+}

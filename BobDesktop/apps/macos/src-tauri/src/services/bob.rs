@@ -55,6 +55,10 @@ async fn terminate_bob_process_group(child: &mut Child) {
 }
 
 pub const SECRET_IBM_API: &str = "ibm_api_key";
+pub const SECRET_ICA_API: &str = crate::services::ica::SECRET_ICA_API;
+pub const SECRET_OPENAI_API: &str = crate::services::ica::SECRET_OPENAI_API;
+pub const SECRET_ANTHROPIC_API: &str = crate::services::ica::SECRET_ANTHROPIC_API;
+pub const SECRET_CUSTOM_LLM_API: &str = crate::services::ica::SECRET_CUSTOM_LLM_API;
 pub const SECRET_GITHUB: &str = "integration_github";
 pub const SECRET_SLACK: &str = "integration_slack";
 pub const SECRET_MONDAY: &str = "integration_monday";
@@ -114,6 +118,10 @@ pub struct ShellProfile {
     pub supports_mcp: bool,
     pub supports_subagents: bool,
     pub supports_limits: bool,
+    pub supports_acp: bool,
+    pub supports_sandbox: bool,
+    pub supports_command_security: bool,
+    pub supports_config_dir: bool,
     pub modes: Vec<BobMode>,
     pub checked_at: String,
 }
@@ -134,11 +142,50 @@ pub struct BobActivityEvent {
 /// Safety cap passed to `bob run --max-turns`. Not user-configurable.
 pub const DEFAULT_MAX_TURNS: i64 = 100;
 
+/// Runtime-safe projection of an installed capability-pack agent. The source
+/// bundle remains owned by PackManager; sessions receive only the contained
+/// definition that was explicitly selected with `@agent:<pack>/<agent>`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PackAgentRuntimeDefinition {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub output_formats: Vec<String>,
+    #[serde(default)]
+    pub team_members: Vec<String>,
+    #[serde(default)]
+    pub delivery_contract: serde_json::Value,
+    #[serde(default)]
+    pub verification_policy: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BobRunOptions {
     #[serde(default)]
     pub sandbox_mode: bool,
+    /// Interactive UI turns use ACP when the installed Shell supports it.
+    #[serde(default)]
+    pub interactive: bool,
+    #[serde(default)]
+    pub checkpoint_message_id: Option<String>,
+    #[serde(default)]
+    pub protections: crate::services::bob_protections::BobProtectionOptions,
+    /// Original user objective before platform instructions and runtime guides
+    /// are appended to the model prompt. Completion contracts must inspect
+    /// this text so examples in system guidance are never treated as requested
+    /// files.
+    #[serde(default)]
+    pub objective: Option<String>,
     pub task_id: Option<String>,
     pub run_id: Option<String>,
     pub max_turns: Option<i64>,
@@ -148,6 +195,17 @@ pub struct BobRunOptions {
     pub attachment_paths: Vec<String>,
     pub integration_ids: Vec<String>,
     pub plugin_hooks: Vec<PreparedPluginHook>,
+    /// Manifests for plugins selected for this run. They are kept separate
+    /// from executable hooks because most recipe plugins have no hook at all.
+    #[serde(default)]
+    pub plugin_manifests: Vec<serde_json::Value>,
+    /// Explicitly selected capability-pack agents. Bob Shell delegates to
+    /// named subagents; Agno materializes these as named Team members.
+    #[serde(default)]
+    pub pack_agents: Vec<PackAgentRuntimeDefinition>,
+    /// Number of targeted supervisor retries already performed for this task.
+    #[serde(default)]
+    pub delivery_repair_attempt: u8,
     /// Bob Shell 2 root task identifier used by `bob run --resume`.
     pub resume_task_id: Option<String>,
     /// When true, pass `--trust` to Bob Shell for this workspace run.
@@ -171,6 +229,15 @@ pub struct BobRunOptions {
     /// Not passed to `bob run --disable-tool-groups` (that hid tools and broke cards).
     #[serde(default)]
     pub disable_tool_groups: Vec<String>,
+    /// `bob` uses Bob Shell; `ica` runs the local ICA LLM agent loop.
+    #[serde(default = "default_agent_provider")]
+    pub agent_provider: String,
+    #[serde(default)]
+    pub ica_model: String,
+    #[serde(default = "default_ica_reasoning_effort")]
+    pub ica_reasoning_effort: String,
+    #[serde(default)]
+    pub ica_api_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -184,7 +251,7 @@ pub struct TaskApprovalConfig {
 
 /// Task-scoped Bob Shell approval injected into `<workspace>/.bob/settings.json`.
 #[derive(Debug)]
-struct WorkspaceApprovalPatch {
+pub(crate) struct WorkspaceApprovalPatch {
     settings_path: PathBuf,
     previous_bytes: Option<Vec<u8>>,
     /// Bytes we wrote. On drop, restore only if the file still matches — a
@@ -223,6 +290,16 @@ pub(crate) fn patch_workspace_bob_approval(
     ensure_subagents: bool,
     allow_outside_workspace: bool,
 ) -> AppResult<Option<WorkspaceApprovalPatch>> {
+    patch_workspace_bob_approval_with_protections(workspace, config, ensure_subagents, allow_outside_workspace, None)
+}
+
+fn patch_workspace_bob_approval_with_protections(
+    workspace: &Path,
+    config: &TaskApprovalConfig,
+    ensure_subagents: bool,
+    allow_outside_workspace: bool,
+    native_settings: Option<&serde_json::Value>,
+) -> AppResult<Option<WorkspaceApprovalPatch>> {
     let bob_dir = workspace.join(".bob");
     std::fs::create_dir_all(&bob_dir)?;
     let settings_path = bob_dir.join("settings.json");
@@ -242,13 +319,20 @@ pub(crate) fn patch_workspace_bob_approval(
     // MCP stays allowed for Shell so `mcp__…` bridge tools are not blocked
     // mid-run; ask-on-use cards are reserved for explicit composer groups.
     let mut allowed_permissions = config.allowed_permissions.clone();
-    if !allowed_permissions.iter().any(|permission| permission == "mcp") {
+    if !allowed_permissions
+        .iter()
+        .any(|permission| permission == "mcp")
+    {
         allowed_permissions.push("mcp".to_string());
     }
     // When Extensions → Subagents is on, keep `subagent` auto-approved so Bob
     // Shell actually registers/spawns children (otherwise the live status frame
     // never appears because spawn_subagent is never called).
-    if ensure_subagents && !allowed_permissions.iter().any(|permission| permission == "subagent") {
+    if ensure_subagents
+        && !allowed_permissions
+            .iter()
+            .any(|permission| permission == "subagent")
+    {
         allowed_permissions.push("subagent".to_string());
     }
     let mut approval = serde_json::json!({
@@ -259,6 +343,7 @@ pub(crate) fn patch_workspace_bob_approval(
         approval["outsideWorkspaceAllowed"] = serde_json::json!(true);
     }
     settings["approval"] = approval;
+    if let Some(native) = native_settings { settings["sandbox"] = native.clone(); }
 
     let written_bytes = serde_json::to_vec_pretty(&settings)?;
     std::fs::write(&settings_path, &written_bytes)?;
@@ -280,7 +365,10 @@ pub(crate) fn grant_workspace_bob_approval_for_action(
 ) -> AppResult<()> {
     let group = crate::services::permission_governance::approval_group(action_type);
     let mut allowed_permissions = config.allowed_permissions.clone();
-    if !allowed_permissions.iter().any(|permission| permission == group) {
+    if !allowed_permissions
+        .iter()
+        .any(|permission| permission == group)
+    {
         allowed_permissions.push(group.to_string());
     }
     let bob_dir = workspace.join(".bob");
@@ -318,10 +406,55 @@ fn restore_workspace_bob_approval(patch: WorkspaceApprovalPatch) -> AppResult<()
     Ok(())
 }
 
+fn patch_acp_session_settings(
+    patch: &mut Option<WorkspaceApprovalPatch>,
+    options: &BobRunOptions,
+    mode: &str,
+) -> AppResult<()> {
+    use std::io::Write;
+    let patch = patch
+        .as_mut()
+        .ok_or_else(|| AppError::Security("Un projet est requis pour ACP.".into()))?;
+    let mut settings: serde_json::Value = serde_json::from_slice(&patch.written_bytes)?;
+    // Native task approval overrides are read from the workspace. Session
+    // policy and budgets must additionally be applied to a private global profile.
+    settings["isCommandSecurityEnabled"] = serde_json::json!(true);
+    settings["approval"]["allowed_permissions"] = serde_json::json!(options
+        .task_approval
+        .allowed_permissions
+        .iter()
+        .filter(|group| {
+            mode_allows_execution(mode) || !matches!(group.as_str(), "execute" | "mode")
+        })
+        .collect::<Vec<_>>());
+    if !settings["session"].is_object() {
+        settings["session"] = serde_json::json!({});
+    }
+    settings["session"]["defaultMode"] = serde_json::json!(mode);
+    if let Some(turns) = options.max_turns.filter(|v| *v > 0) {
+        settings["session"]["maxTurns"] = serde_json::json!(turns);
+    }
+    if let Some(cost) = options.max_cost.filter(|v| *v > 0.0) {
+        settings["session"]["maxCost"] = serde_json::json!(cost);
+    }
+    let bytes = serde_json::to_vec_pretty(&settings)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(patch.settings_path.parent().unwrap())?;
+    temporary.write_all(&bytes)?;
+    temporary
+        .persist(&patch.settings_path)
+        .map_err(|e| AppError::Io(e.error.to_string()))?;
+    patch.written_bytes = bytes;
+    Ok(())
+}
+
 impl Default for BobRunOptions {
     fn default() -> Self {
         Self {
             sandbox_mode: false,
+            interactive: false,
+            checkpoint_message_id: None,
+            protections: Default::default(),
+            objective: None,
             task_id: None,
             run_id: None,
             max_turns: Some(DEFAULT_MAX_TURNS),
@@ -331,6 +464,9 @@ impl Default for BobRunOptions {
             attachment_paths: vec![],
             integration_ids: vec![],
             plugin_hooks: vec![],
+            plugin_manifests: vec![],
+            pack_agents: vec![],
+            delivery_repair_attempt: 0,
             resume_task_id: None,
             trust_workspace: false,
             allow_visible_chrome: false,
@@ -338,8 +474,35 @@ impl Default for BobRunOptions {
             task_approval: TaskApprovalConfig::default(),
             enforce_composer_permissions: false,
             disable_tool_groups: vec![],
+            agent_provider: default_agent_provider(),
+            ica_model: String::new(),
+            ica_reasoning_effort: default_ica_reasoning_effort(),
+            ica_api_url: String::new(),
         }
     }
+}
+
+fn default_agent_provider() -> String {
+    "bob".to_string()
+}
+
+fn default_ica_reasoning_effort() -> String {
+    crate::services::ica::DEFAULT_ICA_REASONING_EFFORT.to_string()
+}
+
+fn max_delivery_repair_attempts(options: &BobRunOptions) -> u8 {
+    options
+        .pack_agents
+        .iter()
+        .filter_map(|agent| {
+            agent
+                .verification_policy
+                .get("maxRepairAttempts")
+                .and_then(serde_json::Value::as_u64)
+        })
+        .max()
+        .unwrap_or(1)
+        .min(3) as u8
 }
 
 /// Visible browser control is opt-in per prompt. A URL, research request, or
@@ -383,7 +546,10 @@ pub fn explicitly_requests_visible_chrome(message: &str) -> bool {
         )
     }) || normalized.contains("http://")
         || normalized.contains("https://");
-    has_action_word && has_browser_target
+    let reads_browser_tabs = words.iter().any(|word| matches!(*word, "chrome" | "navigateur" | "browser"))
+        && words.iter().any(|word| matches!(*word, "onglet" | "onglets" | "tab" | "tabs"))
+        && words.iter().any(|word| matches!(*word, "liste" | "lister" | "lis" | "lire" | "lecture" | "consulte" | "inspecte" | "list" | "read" | "inspect"));
+    (has_action_word && has_browser_target) || reads_browser_tabs
 }
 
 /// Explicit map plugin mention — ensures map MCP is present in sandbox HOME.
@@ -584,7 +750,11 @@ fn plan_host_mcp_servers() -> serde_json::Map<String, serde_json::Value> {
     servers
 }
 
-fn plan_sandbox_mcp(prompt: &str, attachment_paths: &[String], chrome_enabled: bool) -> AppResult<SandboxMcpPlan> {
+fn plan_sandbox_mcp(
+    prompt: &str,
+    attachment_paths: &[String],
+    chrome_enabled: bool,
+) -> AppResult<SandboxMcpPlan> {
     let mut servers = serde_json::Map::new();
     let mut extra_reads = Vec::new();
     if let Some(home) = dirs::home_dir() {
@@ -631,7 +801,11 @@ fn plan_sandbox_mcp(prompt: &str, attachment_paths: &[String], chrome_enabled: b
     })
 }
 
-fn write_sandbox_mcp(sandbox_home: &Path, mut plan: SandboxMcpPlan, ensure_map: bool) -> AppResult<()> {
+fn write_sandbox_mcp(
+    sandbox_home: &Path,
+    mut plan: SandboxMcpPlan,
+    ensure_map: bool,
+) -> AppResult<()> {
     if ensure_map {
         let source = crate::services::map_mcp::MapMcpService::ensure_bundle()?;
         let maps = sandbox_home.join(".bob").join("resources").join("maps");
@@ -656,9 +830,8 @@ fn write_sandbox_mcp(sandbox_home: &Path, mut plan: SandboxMcpPlan, ensure_map: 
     std::fs::create_dir_all(&settings)?;
     std::fs::write(
         settings.join("mcp.json"),
-        serde_json::to_string_pretty(&plan.config).map_err(|error| {
-            AppError::Serialization(format!("sandbox mcp.json: {error}"))
-        })?,
+        serde_json::to_string_pretty(&plan.config)
+            .map_err(|error| AppError::Serialization(format!("sandbox mcp.json: {error}")))?,
     )?;
     Ok(())
 }
@@ -674,7 +847,8 @@ fn write_sandbox_outside_workspace_approval(sandbox_home: &Path) -> AppResult<()
     std::fs::create_dir_all(&settings_dir)?;
     let settings_path = settings_dir.join("settings.json");
     let mut settings: serde_json::Value = if settings_path.is_file() {
-        serde_json::from_slice(&std::fs::read(&settings_path)?).unwrap_or_else(|_| serde_json::json!({}))
+        serde_json::from_slice(&std::fs::read(&settings_path)?)
+            .unwrap_or_else(|_| serde_json::json!({}))
     } else {
         serde_json::json!({})
     };
@@ -688,9 +862,8 @@ fn write_sandbox_outside_workspace_approval(sandbox_home: &Path) -> AppResult<()
     }
     std::fs::write(
         &settings_path,
-        serde_json::to_vec_pretty(&settings).map_err(|error| {
-            AppError::Serialization(format!("sandbox settings.json: {error}"))
-        })?,
+        serde_json::to_vec_pretty(&settings)
+            .map_err(|error| AppError::Serialization(format!("sandbox settings.json: {error}")))?,
     )?;
     Ok(())
 }
@@ -699,7 +872,7 @@ fn write_sandbox_outside_workspace_approval(sandbox_home: &Path) -> AppResult<()
 /// inside the private sandbox HOME. Seatbelt remounts the real host paths, but
 /// agents resolve `$HOME/.bob/...` — without these links the tree looks empty
 /// and plugins fall back to Graphviz.
-fn link_sandbox_host_bob_platform(sandbox_home: &Path) -> AppResult<()> {
+pub(crate) fn link_sandbox_host_bob_platform(sandbox_home: &Path) -> AppResult<()> {
     let Some(real_home) = dirs::home_dir() else {
         return Ok(());
     };
@@ -807,6 +980,31 @@ pub struct BobSessionDoneEvent {
     /// True when Bob Work interrupted the run — no failure notification.
     #[serde(default)]
     pub cancelled: bool,
+    /// `bob` or `ica` — drives notification copy; UI events stay shared.
+    #[serde(default)]
+    pub agent_provider: Option<String>,
+    /// Concrete mode executed by this run, including Auto routing.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// A suspended approval is resumable and must never be recorded as cancelled.
+    #[serde(default)]
+    pub awaiting_permission: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::services::agent_contract::AgentRunResult>,
+}
+
+impl BobSessionDoneEvent {
+    pub fn normalized(mut self) -> Self {
+        use crate::services::agent_contract::{run_status, AgentRunResult, RunStatus};
+        let status = run_status(self.success, self.cancelled, self.awaiting_permission, self.error.as_deref());
+        if matches!(status, RunStatus::Failed | RunStatus::Cancelled) { self.success = false; }
+        self.outcome = Some(AgentRunResult {
+            status, provider: self.agent_provider.clone().unwrap_or_else(|| "bob".into()),
+            summary: self.full_output.chars().take(800).collect(),
+            deliverable_paths: self.deliverable_paths.clone(), error: self.error.clone(),
+        });
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -817,14 +1015,14 @@ pub struct FileChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileFingerprint {
+pub(crate) struct FileFingerprint {
     size: u64,
     modified_nanos: u128,
 }
 
-type WorkspaceSnapshot = HashMap<PathBuf, FileFingerprint>;
+pub(crate) type WorkspaceSnapshot = HashMap<PathBuf, FileFingerprint>;
 
-fn snapshot_workspace(root: Option<&Path>) -> WorkspaceSnapshot {
+pub(crate) fn snapshot_workspace(root: Option<&Path>) -> WorkspaceSnapshot {
     let Some(root) = root.filter(|path| path.is_dir()) else {
         return WorkspaceSnapshot::new();
     };
@@ -848,6 +1046,9 @@ fn snapshot_workspace(root: Option<&Path>) -> WorkspaceSnapshot {
                         name,
                         ".git"
                             | ".bob-work"
+                            | ".venv"
+                            | "venv"
+                            | "__pycache__"
                             | "node_modules"
                             | "target"
                             | ".next"
@@ -910,9 +1111,7 @@ pub(crate) fn rewrite_sandbox_home_paths(text: &str, sandbox_home: &Path) -> Str
         )
         .expect("isolated sandbox path regex")
     });
-    out = re
-        .replace_all(&out, host.as_ref())
-        .into_owned();
+    out = re.replace_all(&out, host.as_ref()).into_owned();
     out
 }
 
@@ -926,10 +1125,7 @@ pub(crate) fn rewrite_sandbox_home_path_list(
         .collect()
 }
 
-fn rewrite_sandbox_file_changes(
-    changes: Vec<FileChange>,
-    sandbox_home: &Path,
-) -> Vec<FileChange> {
+fn rewrite_sandbox_file_changes(changes: Vec<FileChange>, sandbox_home: &Path) -> Vec<FileChange> {
     changes
         .into_iter()
         .map(|change| FileChange {
@@ -958,7 +1154,7 @@ fn is_ephemeral_workspace_path(path: &Path) -> bool {
     if inside_bob_work {
         return true;
     }
-    if inside_bob_dir && path.file_name() == Some(OsStr::new("settings.json")) {
+    if inside_bob_dir && matches!(path.file_name().and_then(OsStr::to_str), Some("settings.json" | ".bob-work-execution.lock")) {
         return true;
     }
     path.file_name()
@@ -1018,28 +1214,520 @@ fn path_extension_lower(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn is_office_document_path(path: &str) -> bool {
+fn assistant_names_deliverable(path: &str, assistant_output_lower: &str) -> bool {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.is_empty() || name.starts_with("~$") {
+        return false;
+    }
+
+    assistant_output_lower
+        .match_indices(&name)
+        .any(|(start, _)| {
+            let before = assistant_output_lower[..start].chars().next_back();
+            let after = assistant_output_lower[start + name.len()..].chars().next();
+            let is_filename_char =
+                |value: char| value.is_alphanumeric() || matches!(value, '.' | '_' | '-');
+            before.map_or(true, |value| !is_filename_char(value))
+                && after.map_or(true, |value| !is_filename_char(value))
+        })
+}
+
+/// Publish only files explicitly named in the assistant's final answer.
+/// Everything else created during the run is implementation support: it may
+/// stay in the workspace for reproducibility, but it must not appear in the
+/// user-facing deliverables, sources, gallery, or task outputs. This rule is
+/// format- and runtime-independent, so it covers code, media, documents, pack
+/// agents, teams, Bob Shell, and Agno uniformly.
+pub(crate) fn retain_intentional_deliverables(
+    deliverable_paths: &mut Vec<String>,
+    file_changes: &mut Vec<FileChange>,
+    assistant_output: &str,
+) {
+    let output_lower = assistant_output.to_ascii_lowercase();
+    deliverable_paths.retain(|path| assistant_names_deliverable(path, &output_lower));
+    file_changes.retain(|change| {
+        change.change_type == "deleted" || assistant_names_deliverable(&change.path, &output_lower)
+    });
+}
+
+fn is_safe_fallback_deliverable(path: &str) -> bool {
+    let value = Path::new(path);
+    let name = value
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.is_empty() || name.starts_with('.') || name.starts_with("~$") {
+        return false;
+    }
     matches!(
         path_extension_lower(path).as_str(),
-        "ppt" | "pptx" | "doc" | "docx" | "xls" | "xlsx" | "xlsm"
+        "html"
+            | "htm"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "svg"
+            | "pdf"
+            | "pptx"
+            | "docx"
+            | "xlsx"
+            | "csv"
+            | "parquet"
+            | "mp3"
+            | "wav"
+            | "mp4"
+            | "mov"
     )
 }
 
-/// When a turn produced an Office document, hide helper `.py` scripts from the
-/// user-facing created-files / sources lists (they are implementation detail).
-pub(crate) fn suppress_office_helper_python(
+fn retain_safe_fallback_deliverables(
     deliverable_paths: &mut Vec<String>,
     file_changes: &mut Vec<FileChange>,
 ) {
-    let has_office = deliverable_paths.iter().any(|path| is_office_document_path(path))
-        || file_changes
-            .iter()
-            .any(|change| is_office_document_path(&change.path));
-    if !has_office {
+    deliverable_paths.retain(|path| is_safe_fallback_deliverable(path));
+    file_changes.retain(|change| {
+        change.change_type == "deleted" || is_safe_fallback_deliverable(&change.path)
+    });
+}
+
+/// Add links built from backend-verified paths when the model omitted or
+/// corrupted a local path. Native file cards use the same path list.
+pub(crate) fn append_verified_deliverable_links(
+    output: &str,
+    deliverable_paths: &[String],
+) -> String {
+    let verified = deliverable_paths
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    let cleaned = regex::Regex::new(r"\[([^\]]+)\]\((?:<([^>]+)>|([^)]+))\)")
+        .ok()
+        .map(|links| {
+            links
+                .replace_all(output, |captures: &regex::Captures<'_>| {
+                    let target = captures
+                        .get(2)
+                        .or_else(|| captures.get(3))
+                        .map(|value| value.as_str().trim())
+                        .unwrap_or_default();
+                    if (target.starts_with('/') || target.starts_with("~/"))
+                        && !verified.contains(target)
+                    {
+                        captures
+                            .get(1)
+                            .map(|label| label.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    } else {
+                        captures
+                            .get(0)
+                            .map(|value| value.as_str())
+                            .unwrap_or_default()
+                            .to_string()
+                    }
+                })
+                .into_owned()
+        })
+        .unwrap_or_else(|| output.to_string());
+    let missing = deliverable_paths
+        .iter()
+        .filter(|path| !cleaned.contains(path.as_str()))
+        .map(|path| {
+            let label = Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path);
+            format!("- [{label}](<{}>)", path.replace('>', "%3E"))
+        })
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return cleaned.trim().to_string();
+    }
+    if cleaned.trim().is_empty() {
+        missing.join("\n")
+    } else {
+        format!("{}\n\n{}", cleaned.trim(), missing.join("\n"))
+    }
+}
+
+pub(crate) const STRUCTURED_DELIVERY_APPENDIX: &str = r#"CONTRAT DE RÉSULTAT BOB WORK
+À la toute fin de la réponse, ajoute exactement une enveloppe machine lisible :
+<bob-result>{"deliverables":[{"path":"/chemin/absolu/fichier.ext"}],"verification":{"status":"passed"}}</bob-result>
+`deliverables` contient uniquement les fichiers finaux destinés à l’utilisateur. N’y place jamais les scripts de génération, captures intermédiaires, brouillons ou fichiers de test. Un livrable de code demandé reste un livrable valide. L’enveloppe ne remplace pas le résumé humain.
+Lorsqu’un outil renvoie `structuredContent` avec `schemaVersion` et `kind`, résume le résultat sans recopier son JSON : Bob Work rend automatiquement le composant natif correspondant."#;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StructuredDeliveryResult {
+    pub deliverables: Vec<String>,
+    pub agents_executed: Vec<String>,
+    pub verification_status: Option<String>,
+}
+
+pub(crate) fn parse_structured_delivery_result(output: &str) -> Option<StructuredDeliveryResult> {
+    let start = output.rfind("<bob-result>")? + "<bob-result>".len();
+    let end = output[start..].find("</bob-result>")? + start;
+    let value: serde_json::Value = serde_json::from_str(output[start..end].trim()).ok()?;
+    let deliverables = value
+        .get("deliverables")
+        .and_then(serde_json::Value::as_array)?
+        .iter()
+        .filter_map(|item| {
+            item.as_str().or_else(|| {
+                item.get("path")
+                    .or_else(|| item.get("file"))
+                    .and_then(serde_json::Value::as_str)
+            })
+        })
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    let agents_executed = value
+        .get("agentsExecuted")
+        .or_else(|| value.get("agents_executed"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let verification_status = value
+        .pointer("/verification/status")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    Some(StructuredDeliveryResult {
+        deliverables,
+        agents_executed,
+        verification_status,
+    })
+}
+
+/// Remove machine-only protocol blocks after validation, before persisting the
+/// human-facing assistant message. Structured tool payloads remain attached to
+/// activities and are rendered by the matching UI component.
+pub(crate) fn strip_machine_payloads_for_display(output: &str) -> String {
+    // Also remove a truncated envelope. Streaming providers occasionally end
+    // after `</`; once `<bob-result>` starts, everything that follows is
+    // machine protocol and must never be shown or persisted as human text.
+    // Some model providers occasionally shorten the protocol tag to
+    // `<b-result>`. Treat that malformed variant as machine-only too.
+    let without_result = regex::Regex::new(r"(?is)\\?<(?:bob|b)-result>.*$")
+        .ok()
+        .map(|pattern| pattern.replace_all(output, "").into_owned())
+        .unwrap_or_else(|| output.to_string());
+    let Some(fences) = regex::Regex::new(r"(?s)```(?:json)?\s*\n?(.*?)\n?```").ok() else {
+        return without_result.trim().to_string();
+    };
+    let mut cleaned = String::with_capacity(without_result.len());
+    let mut cursor = 0;
+    for capture in fences.captures_iter(&without_result) {
+        let Some(block) = capture.get(0) else {
+            continue;
+        };
+        cleaned.push_str(&without_result[cursor..block.start()]);
+        let machine_only = capture
+            .get(1)
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(body.as_str().trim()).ok())
+            .is_some_and(|value| {
+                value.get("schemaVersion").is_some()
+                    && value
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some()
+            });
+        if !machine_only {
+            cleaned.push_str(block.as_str());
+        }
+        cursor = block.end();
+    }
+    cleaned.push_str(&without_result[cursor..]);
+    regex::Regex::new(r"\n[ \t]*\n(?:[ \t]*\n)+")
+        .ok()
+        .map(|pattern| pattern.replace_all(cleaned.trim(), "\n\n").into_owned())
+        .unwrap_or_else(|| cleaned.trim().to_string())
+}
+
+/// A native file-change card already links every published file. Suppress a
+/// reply made exclusively of the same Markdown links to avoid duplicate rows.
+pub(crate) fn strip_redundant_deliverable_links(
+    output: &str,
+    deliverable_paths: &[String],
+) -> String {
+    if output.trim().is_empty() || deliverable_paths.is_empty() {
+        return output.trim().to_string();
+    }
+    let Some(link) = regex::Regex::new(r"^\[[^\]]+\]\((?:<([^>]+)>|([^)]+))\)$").ok() else {
+        return output.trim().to_string();
+    };
+    let declared = deliverable_paths
+        .iter()
+        .flat_map(|path| {
+            let value = std::path::Path::new(path);
+            [
+                value.to_string_lossy().into_owned(),
+                value
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(path)
+                    .to_string(),
+            ]
+        })
+        .collect::<std::collections::HashSet<_>>();
+    let lines = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>();
+    let links_only = !lines.is_empty()
+        && lines.iter().all(|line_value| {
+            link.captures(line_value)
+                .and_then(|capture| capture.get(1).or_else(|| capture.get(2)))
+                .is_some_and(|target| {
+                    let target = target.as_str().trim();
+                    declared.contains(target)
+                        || std::path::Path::new(target)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| declared.contains(name))
+                })
+        });
+    if links_only {
+        String::new()
+    } else {
+        output.trim().to_string()
+    }
+}
+
+pub(crate) fn structured_delivery_issues(
+    output: &str,
+    workspace: Option<&Path>,
+    required: bool,
+) -> Vec<String> {
+    let Some(result) = parse_structured_delivery_result(output) else {
+        return required
+            .then(|| "la réponse finale ne contient pas l’enveloppe structurée <bob-result>".into())
+            .into_iter()
+            .collect();
+    };
+    let mut issues = Vec::new();
+    if !result
+        .verification_status
+        .as_deref()
+        .is_some_and(|status| status.eq_ignore_ascii_case("passed"))
+    {
+        issues.push("la vérification structurée n’a pas le statut `passed`".into());
+    }
+    for path in &result.deliverables {
+        if resolve_declared_deliverable(path, workspace).is_none() {
+            issues.push(format!("le livrable déclaré `{path}` est introuvable"));
+        }
+    }
+    issues
+}
+
+fn resolve_declared_deliverable(path: &str, workspace: Option<&Path>) -> Option<PathBuf> {
+    let normalized = normalize_declared_deliverable(path);
+    let declared = PathBuf::from(&normalized);
+    let candidate = if declared.is_absolute() {
+        declared
+    } else {
+        let workspace = workspace?;
+        if declared
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+        workspace.join(declared)
+    };
+    if let Some(found) = candidate.canonicalize().ok().filter(|path| path.is_file()) {
+        return Some(found);
+    }
+
+    // Older agents occasionally wrap paths in Markdown or lose the middle of
+    // an absolute path containing spaces. Recover only by a unique basename
+    // inside the active workspace, so publication cannot escape its boundary.
+    let workspace = workspace?.canonicalize().ok()?;
+    let file_name = Path::new(&normalized).file_name()?.to_str()?;
+    let direct = workspace.join(file_name);
+    if let Some(found) = direct
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_file() && path.starts_with(&workspace))
+    {
+        return Some(found);
+    }
+    unique_workspace_file(&workspace, file_name, 0)
+}
+
+fn normalize_declared_deliverable(value: &str) -> String {
+    let trimmed = value.trim().trim_matches('`');
+    let link_start = trimmed
+        .find("](")
+        .map(|index| (index + 2, false))
+        .or_else(|| trimmed.find("]\\(").map(|index| (index + 3, true)));
+    let Some((start, escaped)) = link_start else {
+        return trimmed.to_string();
+    };
+    let Some(rest) = trimmed.get(start..) else {
+        return trimmed.to_string();
+    };
+    let target = if escaped {
+        rest.strip_suffix("\\)")
+    } else {
+        rest.strip_suffix(')')
+    };
+    target
+        .map(|target| target.trim().trim_matches(&['<', '>'][..]).to_string())
+        .unwrap_or_else(|| trimmed.to_string())
+}
+
+fn unique_workspace_file(root: &Path, file_name: &str, depth: usize) -> Option<PathBuf> {
+    let mut matches = Vec::new();
+    collect_workspace_files(root, file_name, depth, &mut matches);
+    (matches.len() == 1).then(|| matches.remove(0))
+}
+
+fn collect_workspace_files(root: &Path, file_name: &str, depth: usize, matches: &mut Vec<PathBuf>) {
+    if depth > 8 || matches.len() > 1 {
         return;
     }
-    deliverable_paths.retain(|path| path_extension_lower(path) != "py");
-    file_changes.retain(|change| path_extension_lower(&change.path) != "py");
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_file() && entry.file_name().to_str() == Some(file_name) {
+            if let Ok(path) = path.canonicalize() {
+                matches.push(path);
+            }
+        } else if file_type.is_dir()
+            && entry.file_name() != ".bob-work"
+            && entry.file_name() != "node_modules"
+        {
+            collect_workspace_files(&path, file_name, depth + 1, matches);
+        }
+    }
+}
+
+fn move_support_files(
+    changes: &[FileChange],
+    declared: &std::collections::HashSet<PathBuf>,
+    workspace: &Path,
+    task_id: Option<&str>,
+) {
+    let Ok(workspace) = workspace.canonicalize() else {
+        return;
+    };
+    let support_id = task_id
+        .unwrap_or("run")
+        .chars()
+        .map(|value| {
+            if value.is_ascii_alphanumeric() || value == '-' {
+                value
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let support_root = workspace.join(".bob-work/support").join(support_id);
+    for change in changes
+        .iter()
+        .filter(|change| change.change_type == "created")
+    {
+        let Ok(source) = Path::new(&change.path).canonicalize() else {
+            continue;
+        };
+        if declared.contains(&source) || !source.starts_with(&workspace) || !source.is_file() {
+            continue;
+        }
+        let Ok(relative) = source.strip_prefix(&workspace) else {
+            continue;
+        };
+        if relative.starts_with(".bob-work") {
+            continue;
+        }
+        let destination = support_root.join(relative);
+        if let Some(parent) = destination.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
+        let destination = if destination.exists() {
+            let stem = destination
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .unwrap_or("support");
+            let extension = destination.extension().and_then(|value| value.to_str());
+            let unique = format!("{stem}-{}", uuid::Uuid::new_v4().simple());
+            destination.with_file_name(match extension {
+                Some(extension) => format!("{unique}.{extension}"),
+                None => unique,
+            })
+        } else {
+            destination
+        };
+        if std::fs::rename(&source, &destination).is_err()
+            && std::fs::copy(&source, &destination).is_ok()
+        {
+            let _ = std::fs::remove_file(&source);
+        }
+    }
+}
+
+/// Apply the structured publication manifest. Legacy agents fall back to the
+/// exact filename detector until their package is reinstalled with a contract.
+pub(crate) fn supervise_delivery_publication(
+    deliverable_paths: &mut Vec<String>,
+    file_changes: &mut Vec<FileChange>,
+    assistant_output: &str,
+    workspace: Option<&Path>,
+    task_id: Option<&str>,
+) -> Option<StructuredDeliveryResult> {
+    let Some(result) = parse_structured_delivery_result(assistant_output) else {
+        let fallback_paths = deliverable_paths.clone();
+        let fallback_changes = file_changes.clone();
+        retain_intentional_deliverables(deliverable_paths, file_changes, assistant_output);
+        if deliverable_paths.is_empty() {
+            // Older or interrupted agents can produce valid final artifacts but
+            // omit or corrupt the machine envelope and Markdown path. Preserve
+            // common user-facing formats while excluding scripts and helpers.
+            *deliverable_paths = fallback_paths;
+            *file_changes = fallback_changes;
+            retain_safe_fallback_deliverables(deliverable_paths, file_changes);
+        }
+        return None;
+    };
+    let declared = result
+        .deliverables
+        .iter()
+        .filter_map(|path| resolve_declared_deliverable(path, workspace))
+        .collect::<std::collections::HashSet<_>>();
+    let mut published = declared
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    published.sort();
+    *deliverable_paths = published;
+    if let Some(workspace) = workspace {
+        move_support_files(file_changes, &declared, workspace, task_id);
+    }
+    file_changes.retain(|change| {
+        change.change_type == "deleted"
+            || Path::new(&change.path)
+                .canonicalize()
+                .ok()
+                .is_some_and(|path| declared.contains(&path))
+    });
+    Some(result)
 }
 
 /// Skip empty / trivial HTML shells that would render as blank Live previews.
@@ -1149,27 +1837,28 @@ fn relabel_denied_workspace_write(
     edit_denied: bool,
     locale: crate::services::agent_locale::AppLocale,
 ) {
-    if !edit_denied || !protocol.tool_name.as_deref().is_some_and(is_workspace_write_tool) {
+    if !edit_denied
+        || !protocol
+            .tool_name
+            .as_deref()
+            .is_some_and(is_workspace_write_tool)
+    {
         return;
     }
     if protocol.event_type == "tool_started" {
         protocol.title = Some("Edit — approval required".into());
-        protocol.content = Some(
-            crate::services::agent_locale::edit_approval_required_content(locale).into(),
-        );
+        protocol.content =
+            Some(crate::services::agent_locale::edit_approval_required_content(locale).into());
         return;
     }
-    if !matches!(
-        protocol.event_type.as_str(),
-        "tool_finished" | "tool_error"
-    ) {
+    if !matches!(protocol.event_type.as_str(), "tool_finished" | "tool_error") {
         return;
     }
     protocol.title = Some("Edit denied".into());
     protocol.content = Some(crate::services::agent_locale::edit_denied_content(locale).into());
 }
 
-fn emit_composer_permission_card<R: tauri::Runtime>(
+pub(crate) fn emit_composer_permission_card<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     conversation_id: &str,
     task_id: Option<&str>,
@@ -1338,7 +2027,8 @@ fn maybe_prompt_disabled_tool_group<R: tauri::Runtime>(
     prompted_groups: &mut HashSet<String>,
     locale: crate::services::agent_locale::AppLocale,
 ) {
-    let Some(group) = crate::services::permission_governance::tool_permission_group(tool_name) else {
+    let Some(group) = crate::services::permission_governance::tool_permission_group(tool_name)
+    else {
         return;
     };
     if !disabled_groups.iter().any(|item| item == group) {
@@ -1380,7 +2070,10 @@ fn maybe_prompt_disabled_tool_group<R: tauri::Runtime>(
     }
 }
 
-fn workspace_file_changes(root: Option<&Path>, before: &WorkspaceSnapshot) -> Vec<FileChange> {
+pub(crate) fn workspace_file_changes(
+    root: Option<&Path>,
+    before: &WorkspaceSnapshot,
+) -> Vec<FileChange> {
     let after = snapshot_workspace(root);
     let mut changes = Vec::new();
     for (path, fingerprint) in &after {
@@ -1423,6 +2116,8 @@ pub struct BobSession {
     /// Cancel sender — send () to abort the session
     pub cancel_tx: Option<oneshot::Sender<()>>,
     pub stdin_tx: Option<tokio::sync::mpsc::Sender<String>>,
+    pub acp_tx: Option<tokio::sync::mpsc::Sender<crate::services::bob_acp::Control>>,
+    pub uses_acp: bool,
     pub task_id: Option<String>,
     pub run_id: Option<String>,
 }
@@ -1440,6 +2135,15 @@ pub struct BobService {
     permission_resume_templates: Mutex<HashMap<String, PendingBobLaunch>>,
     /// task_id → (group, duration) waiting for the current `bob run` to finish.
     pending_permission_grants: Mutex<HashMap<String, (String, String)>>,
+    pub acp_approvals: Mutex<HashMap<String, String>>,
+}
+
+/// Ask and Plan cannot gain host execution through plugin lifecycle hooks.
+pub(crate) fn mode_allows_execution(mode: &str) -> bool {
+    !matches!(
+        mode.trim().to_ascii_lowercase().as_str(),
+        "ask" | "quick_chat" | "plan" | "planning"
+    )
 }
 
 impl BobService {
@@ -1452,6 +2156,7 @@ impl BobService {
             task_approvals: Mutex::new(HashMap::new()),
             permission_resume_templates: Mutex::new(HashMap::new()),
             pending_permission_grants: Mutex::new(HashMap::new()),
+            acp_approvals: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1493,7 +2198,10 @@ impl BobService {
     }
 
     pub fn take_permission_grant(&self, task_id: &str) -> Option<(String, String)> {
-        self.pending_permission_grants.lock().unwrap().remove(task_id)
+        self.pending_permission_grants
+            .lock()
+            .unwrap()
+            .remove(task_id)
     }
 
     pub fn session_id_for_task(&self, task_id: &str) -> Option<String> {
@@ -1506,8 +2214,14 @@ impl BobService {
     }
 
     pub fn clear_permission_resume(&self, task_id: &str) {
-        self.permission_resume_templates.lock().unwrap().remove(task_id);
-        self.pending_permission_grants.lock().unwrap().remove(task_id);
+        self.permission_resume_templates
+            .lock()
+            .unwrap()
+            .remove(task_id);
+        self.pending_permission_grants
+            .lock()
+            .unwrap()
+            .remove(task_id);
     }
 
     pub fn queue_pending_launch(&self, approval_id: String, launch: PendingBobLaunch) {
@@ -1545,7 +2259,14 @@ impl BobService {
     fn validate_secret_account(account: &str) -> AppResult<()> {
         if matches!(
             account,
-            SECRET_IBM_API | SECRET_GITHUB | SECRET_SLACK | SECRET_MONDAY
+            SECRET_IBM_API
+                | SECRET_ICA_API
+                | SECRET_OPENAI_API
+                | SECRET_ANTHROPIC_API
+                | SECRET_CUSTOM_LLM_API
+                | SECRET_GITHUB
+                | SECRET_SLACK
+                | SECRET_MONDAY
         ) {
             Ok(())
         } else {
@@ -1654,7 +2375,7 @@ impl BobService {
             .or_else(|| Self::environment_secret(variables))
     }
 
-    fn integration_process_environment(
+    pub(crate) fn integration_process_environment(
         &self,
         integration_ids: &[String],
     ) -> Vec<(String, zeroize::Zeroizing<String>)> {
@@ -1706,6 +2427,7 @@ impl BobService {
 
         match bob_path {
             None => {
+                *self.bob_path.lock().unwrap() = None;
                 info!("Bob Shell not found");
                 BobDetectionResult {
                     found: false,
@@ -1744,6 +2466,7 @@ impl BobService {
             home.join(".local/bin"),
             home.join(".npm-global/bin"),
             home.join("Library/pnpm"),
+            home.join(".local/share/pnpm/bin"),
             home.join(".volta/bin"),
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
@@ -1802,6 +2525,13 @@ impl BobService {
         let mut search_paths: Vec<PathBuf> = vec![];
         if let Some(path) = configured {
             search_paths.push(PathBuf::from(path));
+        }
+        if let Ok(manager) = crate::services::bob_installation::BobInstallationManager::new() {
+            match manager.active_binary() {
+                Ok(Some(path)) => search_paths.push(path),
+                Err(error) => tracing::warn!("Bob Shell installation state: {error}"),
+                _ => {}
+            }
         }
         search_paths.extend([
             home.join(".local/bin/bob"),
@@ -1871,6 +2601,10 @@ impl BobService {
         cmd.env("PATH", Self::enriched_path());
     }
 
+    pub(crate) fn prepare_runtime_path() {
+        Self::enrich_path_for_gui_apps();
+    }
+
     fn apply_runtime_path_tokio(cmd: &mut TokioCommand) {
         cmd.env("PATH", Self::enriched_path());
     }
@@ -1932,6 +2666,10 @@ impl BobService {
             supports_subagents: help_lower.contains("subagents"),
             supports_limits: help_lower.contains("--max-turns")
                 && help_lower.contains("--max-cost"),
+            supports_acp: regex::Regex::new(r"(?m)^\s*acp(?:\s|$)").unwrap().is_match(&help_lower),
+            supports_sandbox: help_lower.contains("--sandbox"),
+            supports_command_security: help_lower.contains("--command-security"),
+            supports_config_dir: help_lower.contains("--config-dir"),
             modes: self.discover_modes(workspace),
             detection,
             commit,
@@ -1964,7 +2702,11 @@ impl BobService {
                 slug: "plan".into(),
                 name: "Plan".into(),
                 description: Some("Prépare un plan avant toute modification.".into()),
-                groups: vec!["read".into()],
+                groups: [
+                    "read", "edit", "browser", "mcp", "skill", "todo", "subagent", "mode",
+                ]
+                .map(str::to_string)
+                .to_vec(),
                 builtin: true,
                 source: "bob-shell".into(),
             },
@@ -1972,7 +2714,9 @@ impl BobService {
                 slug: "ask".into(),
                 name: "Ask".into(),
                 description: Some("Répond et analyse sans modifier le projet.".into()),
-                groups: vec!["read".into()],
+                groups: ["read", "browser", "mcp", "skill", "subagent"]
+                    .map(str::to_string)
+                    .to_vec(),
                 builtin: true,
                 source: "bob-shell".into(),
             },
@@ -2131,11 +2875,28 @@ impl BobService {
         caps
     }
 
+    pub fn supports_interactive_acp(&self) -> bool {
+        let path=self.bob_path.lock().unwrap().clone();
+        path.and_then(|p|self.get_help_output(&p)).is_some_and(|help|crate::services::bob_acp::supported(&help))
+    }
+
+    pub fn native_compaction_supported(&self)->bool{
+        self.get_binary_path().and_then(|path|self.get_version_sync(&path))
+            .is_some_and(|v|crate::services::bob_session::native_compaction(Some(&v)))
+    }
+
+    pub fn legacy_compaction_supported(&self) -> bool {
+        self.get_binary_path().and_then(|path|self.get_version_sync(&path))
+            .is_some_and(|v|crate::services::bob_session::legacy_compaction(Some(&v)))
+    }
+
     fn get_help_output(&self, bob_path: &str) -> Option<String> {
-        static HELP_CACHE: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+        // The key changes after an activation, rollback or an external update.
+        static HELP_CACHE: Mutex<Option<(String, String, std::time::Instant)>> = Mutex::new(None);
+        let cache_key = format!("{}:{:?}", bob_path, std::fs::metadata(bob_path).and_then(|m| m.modified()).ok());
         if let Ok(guard) = HELP_CACHE.lock() {
-            if let Some((help, at)) = guard.as_ref() {
-                if at.elapsed() < Duration::from_secs(3600) {
+            if let Some((key, help, at)) = guard.as_ref() {
+                if key == &cache_key && at.elapsed() < Duration::from_secs(3600) {
                     return Some(help.clone());
                 }
             }
@@ -2176,7 +2937,7 @@ impl BobService {
             }
         }
         if let Ok(mut guard) = HELP_CACHE.lock() {
-            *guard = Some((help.clone(), std::time::Instant::now()));
+            *guard = Some((cache_key, help.clone(), std::time::Instant::now()));
         }
         Some(help)
     }
@@ -2195,11 +2956,41 @@ impl BobService {
         session_id: String,
         conversation_id: String,
         mode: String,
-        prompt: String,
+        mut prompt: String,
         project_path: Option<String>,
         mut options: BobRunOptions,
     ) -> AppResult<()> {
         use tauri::Manager;
+        if crate::services::watchers::is_watcher_request(&prompt) {
+            prompt.push_str("\n\n");
+            prompt.push_str(include_str!("../../resources/skills/watchers/SKILL.md"));
+        }
+        if !prompt.contains("CONTRAT DE RÉSULTAT BOB WORK") {
+            prompt.push_str("\n\n");
+            prompt.push_str(STRUCTURED_DELIVERY_APPENDIX);
+        }
+        if crate::services::runtime_router::RuntimeRouter::resolve(&options.agent_provider)
+            == crate::services::runtime_router::AgentRuntimeKind::Agno
+        {
+            return crate::services::ica_agent::start_streaming_session(
+                self,
+                app_handle,
+                session_id,
+                conversation_id,
+                mode,
+                prompt,
+                project_path,
+                options,
+            );
+        }
+        let _installation_guard = crate::services::bob_installation::operation_guard()?;
+        if !options.interactive && !crate::services::bob_usage::api_key_configured(){
+            return Err(AppError::BobAuthFailed(crate::services::bob_auth::automation_missing()));
+        }
+        if !mode_allows_execution(&mode) {
+            options.plugin_hooks.clear();
+            options.pack_agents.clear();
+        }
         let bob_path = self
             .bob_path
             .lock()
@@ -2207,7 +2998,64 @@ impl BobService {
             .clone()
             .ok_or_else(|| AppError::BobNotFound("Bob non détecté".into()))?;
 
-        let sandbox = if options.sandbox_mode {
+        let workspace_policy_lease = project_path.as_deref()
+            .map(|workspace| crate::services::bob_protections::WorkspacePolicyLease::acquire(Path::new(workspace)))
+            .transpose()?;
+        if let Some(message)=options.checkpoint_message_id.as_deref(){
+            let db=app_handle.state::<crate::db::Database>();
+            let exists:bool=db.connection().query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND author='user')",rusqlite::params![message,conversation_id],|r|r.get(0))?;
+            if !exists{return Err(AppError::PermissionDenied("Cet échange a été annulé ; son exécution ne peut plus être relancée.".into()));}
+        }
+
+        // Intelligent MCP lazy load (sandbox + direct disk): filter host MCP to
+        // the servers this prompt likely needs, and mirror into workspace
+        // `.bob/mcp.json` so Bob Shell picks them up without loading all 16+.
+        let lazy_mcp = crate::services::mcp_lazy::plan_mcp_for_prompt(
+            &prompt,
+            &options.attachment_paths,
+            options.allow_visible_chrome,
+            !options.sandbox_mode,
+        );
+        if options.mcp_enabled && lazy_mcp.mode == crate::services::mcp_lazy::McpLoadMode::None {
+            options.mcp_enabled = false;
+        }
+        let shell_help = self.get_help_output(&bob_path).unwrap_or_default();
+        let interactive_acp = options.interactive && crate::services::bob_acp::supported(&shell_help);
+        let native_compaction=self.native_compaction_supported();
+        let compaction_policy={let db=app_handle.state::<crate::db::Database>();
+            crate::services::settings::SettingsService::new().get(&db).map(|s|crate::services::bob_session::CompactionPolicy{enabled:s.auto_condense_enabled,threshold:s.auto_condense_threshold}).unwrap_or_default()};
+        let manual_compaction=crate::services::bob_context::is_compaction_request(options.objective.as_deref().unwrap_or(&prompt));
+        let protection_plan = crate::services::bob_protections::ProtectionPlan::resolve(
+            &shell_help,
+            options.sandbox_mode,
+            options.protections.prefer_native_sandbox,
+            options.mcp_enabled,
+            options.allow_visible_chrome,
+        );
+        if protection_plan.legacy_sandbox && self.api_key().is_none() && !crate::services::bob_auth::protected_sso_verified(){
+            return Err(AppError::BobAuthFailed(crate::services::bob_auth::protected_sso_message()));
+        }
+        crate::services::bob_protections::validate_fallback(
+            project_path.as_deref().map(Path::new), &options.protections, &protection_plan,
+        )?;
+        let restore_context = {
+            let db=app_handle.state::<crate::db::Database>();
+            crate::services::checkpoints::take_restore_context(&db,&conversation_id,options.resume_task_id.as_deref())?
+        };
+        if restore_context.is_some() {
+            if !interactive_acp {return Err(AppError::ValidationFailed("La reprise de ce point nécessite ACP.".into()));}
+            options.resume_task_id=None;
+        }
+        let bob_mode = Self::map_to_bob_mode_static(&mode);
+        let native_scratch = if protection_plan.native_sandbox {
+            Some(tempfile::Builder::new().prefix("bob-native-").tempdir()?)
+        } else { None };
+        let native_settings = if protection_plan.native_sandbox {
+            let workspace = project_path.as_deref().ok_or_else(|| AppError::Security("Un dossier de projet est requis pour la sandbox native.".into()))?;
+            options.plugin_hooks.clear();
+            Some(crate::services::bob_protections::native_settings(Path::new(workspace), &options.protections, &options.attachment_paths)?)
+        } else { None };
+        let sandbox = if protection_plan.legacy_sandbox {
             let workspace = project_path.as_deref().ok_or_else(|| {
                 AppError::Security("Un workspace dédié est requis pour la sandbox.".into())
             })?;
@@ -2231,15 +3079,14 @@ impl BobService {
             // Shared skills + runtimes live under ~/.bob — remount RO so
             // diagram/cloud-architect/LaTeX stay usable with sandbox_mode=true.
             let db = app_handle.state::<crate::db::Database>();
-            let manager =
-                app_handle.state::<crate::services::runtime_manager::RuntimeManager>();
+            let manager = app_handle.state::<crate::services::runtime_manager::RuntimeManager>();
             collect_sandbox_runtime_read_paths(
                 &db,
                 &manager,
                 &options.attachment_paths,
                 &mut extra_reads,
             );
-            let bridge_sockets: Vec<PathBuf> = {
+            let mut bridge_sockets: Vec<PathBuf> = {
                 #[cfg(target_os = "macos")]
                 {
                     vec![crate::macos_applescript_bridge::socket_path()]
@@ -2249,7 +3096,12 @@ impl BobService {
                     Vec::new()
                 }
             };
-            let sandbox = crate::security::terminal_sandbox::TerminalSandbox::with_mounts(
+            if let Some(bridge) = app_handle.try_state::<crate::services::watcher_bridge::WatcherBridge>() {
+                if let Some(socket) = bridge.socket_path() {
+                    bridge_sockets.push(socket);
+                }
+            }
+            let mut sandbox = crate::security::terminal_sandbox::TerminalSandbox::with_mounts(
                 Path::new(workspace),
                 Path::new(&bob_path),
                 &extra_reads,
@@ -2258,17 +3110,26 @@ impl BobService {
             // Always expose host skills + runtimes at $HOME/.bob so contracts
             // using `$HOME/.bob/skills/...` and `command -v d2` work in sandbox.
             link_sandbox_host_bob_platform(sandbox.home())?;
-            write_sandbox_outside_workspace_approval(sandbox.home())?;
-            if let Some(plan) = mcp_plan {
-                write_sandbox_mcp(sandbox.home(), plan, ensure_map)?;
+            if options.interactive && self.api_key().is_none(){
+                if let Some(home)=dirs::home_dir(){sandbox.share_ibm_native_auth(&home,true)?;}
             }
+            let shared_sso=options.interactive&&self.api_key().is_none();
+            if !shared_sso {
+                let mut overlay=serde_json::json!({"provider":"harness","isCommandSecurityEnabled":true,"session":{"defaultMode":bob_mode}});
+                if let Some(turns)=options.max_turns.filter(|n|*n>0){overlay["session"]["maxTurns"]=serde_json::json!(turns);}
+                if let Some(cost)=options.max_cost.filter(|n|*n>0.0){overlay["session"]["maxCost"]=serde_json::json!(cost);}
+                crate::services::bob_session::configure_private_profile(sandbox.home(),dirs::home_dir().as_deref(),native_compaction.then_some(&compaction_policy),manual_compaction,&overlay)?;
+                write_sandbox_outside_workspace_approval(sandbox.home())?;
+                if let Some(plan) = mcp_plan {write_sandbox_mcp(sandbox.home(), plan, ensure_map)?;}
+            }
+            // Shared SSO keeps IBM's single refresh store and its settings intact.
+            // Selected project MCP remains provided by the workspace overlay.
             options.trust_workspace = true;
             // Soft workspace check must not cancel write_file under the
             // seatbelt-writable host remount ~/.bob/skills (skill/plugin create).
             // Subagents + Chrome follow user settings; plugin hooks stay off
             // (host-side elevation). Isolated HOME has no shared task history.
             options.plugin_hooks.clear();
-            options.resume_task_id = None;
             if !options.mcp_enabled {
                 options.integration_ids.clear();
                 options.db_environment.clear();
@@ -2278,18 +3139,31 @@ impl BobService {
             None
         };
 
-        // Intelligent MCP lazy load (sandbox + direct disk): filter host MCP to
-        // the servers this prompt likely needs, and mirror into workspace
-        // `.bob/mcp.json` so Bob Shell picks them up without loading all 16+.
-        let lazy_mcp = crate::services::mcp_lazy::plan_mcp_for_prompt(
-            &prompt,
-            &options.attachment_paths,
-            options.allow_visible_chrome,
-            !options.sandbox_mode,
-        );
-        if options.mcp_enabled && lazy_mcp.mode == crate::services::mcp_lazy::McpLoadMode::None {
-            options.mcp_enabled = false;
+        let acp_history = if interactive_acp && protection_plan.legacy_sandbox {
+            let app_data=app_handle.path().app_data_dir().map_err(|e|AppError::Io(e.to_string()))?;
+            let history=crate::services::bob_acp_history::HistoryStore::new(&app_data,&conversation_id)?;
+            if let Some(sandbox)=&sandbox { history.restore_into(sandbox.home())?; }
+            Some(history)
+        } else { None };
+        if options.resume_task_id.as_deref().is_some_and(|id| {
+            let selected_home=sandbox.as_ref().map(|s|s.home().to_path_buf()).or_else(dirs::home_dir);
+            (protection_plan.legacy_sandbox && !interactive_acp) || !selected_home.is_some_and(|home| {
+                crate::services::bob_protections::shell_history_has_task(&home, id)
+            })
+        }) {
+            // The initial prompt may omit the transcript when a Shell resume
+            // was requested. Recover BobWork's context before dropping an ID
+            // whose history is unavailable in the selected HOME.
+            let db = app_handle.state::<crate::db::Database>();
+            let locale = crate::services::settings::SettingsService::new().get(&db)
+                .map(|s| crate::services::agent_locale::resolve_app_locale(&s.language))
+                .unwrap_or(crate::services::agent_locale::AppLocale::En);
+            prompt = crate::services::bob_protections::restore_conversation_context(
+                &db, &conversation_id, &prompt, locale,
+            )?;
+            options.resume_task_id = None;
         }
+
         let workspace_mcp_overlay = if options.mcp_enabled
             && matches!(
                 lazy_mcp.mode,
@@ -2298,8 +3172,7 @@ impl BobService {
             ) {
             project_path.as_deref().and_then(|workspace| {
                 let host = plan_host_mcp_servers();
-                let filtered =
-                    crate::services::mcp_lazy::apply_mcp_plan(&host, &lazy_mcp);
+                let filtered = crate::services::mcp_lazy::apply_mcp_plan(&host, &lazy_mcp);
                 crate::services::mcp_lazy::WorkspaceMcpOverlay::apply(
                     Path::new(workspace),
                     &filtered,
@@ -2315,6 +3188,20 @@ impl BobService {
         };
         tracing::debug!("Session MCP lazy: {}", lazy_mcp.reason);
 
+        if let Some(bridge) =
+            app_handle.try_state::<crate::services::watcher_bridge::WatcherBridge>()
+        {
+            options.db_environment.extend(bridge.env(
+                &session_id,
+                &conversation_id,
+                &mode,
+                &options,
+            ));
+        }
+
+        let native_compaction_policy=native_compaction.then(||crate::services::bob_session::effective_policy(sandbox.as_ref().map(|s|s.home()),sandbox.is_some()&&!(options.interactive&&self.api_key().is_none())));
+        let native_compaction_policy=if sandbox.is_none()&&native_compaction {Some(crate::services::bob_session::effective_policy(dirs::home_dir().as_deref(),false))}else{native_compaction_policy};
+        let lifecycle_resumed=options.resume_task_id.is_some()||restore_context.is_some();
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
 
         // Register session
@@ -2332,6 +3219,8 @@ impl BobService {
                     // Headless sessions therefore cannot keep stdin open as an
                     // interactive approval channel.
                     stdin_tx: None,
+                    acp_tx: None,
+                    uses_acp: interactive_acp,
                     task_id: options.task_id.clone(),
                     run_id: options.run_id.clone(),
                 },
@@ -2340,8 +3229,7 @@ impl BobService {
 
         let sid = session_id.clone();
         let cid = conversation_id.clone();
-        let resume_mode = mode.clone();
-        let bob_mode = Self::map_to_bob_mode_static(&mode);
+        let mut resume_mode = mode.clone();
         let task_id = options.task_id.clone();
         let run_id = options.run_id.clone();
         let workspace_path = project_path.clone();
@@ -2374,11 +3262,16 @@ impl BobService {
 
         // ── Spawn background task ─────────────────────────────
         tokio::spawn(async move {
+            let run_started=std::time::Instant::now();
+            let _workspace_policy_lease = workspace_policy_lease;
             use tauri::{Emitter, Manager};
             // Keep the filtered workspace mcp.json alive for the whole run.
             let _workspace_mcp_overlay = workspace_mcp_overlay;
 
-            let edit_denied = options.disable_tool_groups.iter().any(|group| group == "edit");
+            let edit_denied = !interactive_acp && options
+                .disable_tool_groups
+                .iter()
+                .any(|group| group == "edit");
             let ui_locale = {
                 let db = app_handle.state::<crate::db::Database>();
                 match crate::services::settings::SettingsService::new().get(&db) {
@@ -2402,22 +3295,75 @@ impl BobService {
                     },
                 );
             }
-            let initial_workspace = snapshot_workspace(workspace_path.as_deref().map(Path::new));
+            let initial_workspace = if options.delivery_repair_attempt > 0 {
+                WorkspaceSnapshot::default()
+            } else {
+                snapshot_workspace(workspace_path.as_deref().map(Path::new))
+            };
 
-            if let Err(error) = run_plugin_hooks(
-                &app_handle,
-                &options.plugin_hooks,
-                "before_task",
-                &sid,
-                &cid,
-                task_id.as_deref(),
-                run_id.as_deref(),
-            )
-            .await
-            {
+            let mut checkpoint = if interactive_acp {
+                match crate::services::checkpoints::CaptureGuard::begin(&app_handle,&cid,options.checkpoint_message_id.as_deref(),task_id.as_deref(),workspace_path.as_deref()) {
+                    Ok(capture)=>capture,
+                    Err(error)=>{tracing::warn!("Checkpoint creation failed: {error}");None}
+                }
+            } else {None};
+            let native_capture=checkpoint.as_ref().map(|c|c.native_capture()).unwrap_or_default();
+            native_capture.lock().unwrap().restore=restore_context;
+            let before_hook = tokio::select! {
+                _ = &mut cancel_rx => None,
+                result = run_bob_lifecycle_hooks(
+                    &app_handle,
+                    &options.plugin_hooks,
+                    "before_task",
+                    &sid,
+                    &cid,
+                    task_id.as_deref(),
+                    run_id.as_deref(),
+                 lifecycle_resumed,) => Some(result),
+            };
+            if before_hook.is_none() {
+                let _=run_bob_lifecycle_hooks(&app_handle,&options.plugin_hooks,"task_cancelled",&sid,&cid,task_id.as_deref(),run_id.as_deref(),lifecycle_resumed).await;
+                let changes = filter_published_file_changes(workspace_file_changes(
+                    workspace_path.as_deref().map(Path::new),
+                    &initial_workspace,
+                ));
+                let changes = revert_unauthorized_workspace_writes(changes, edit_denied).0;
+                drop(_workspace_mcp_overlay);
+                drop(checkpoint.take());
+                drop(_workspace_policy_lease);
                 let _ = app_handle.emit(
                     "bob-session-done",
                     BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
+                        session_id: sid.clone(),
+                        conversation_id: cid.clone(),
+                        success: false,
+                        full_output: String::new(),
+                        error: Some("Session interrompue.".into()),
+                        task_id: task_id.clone(),
+                        run_id: run_id.clone(),
+                        shell_task_id: None,
+                        workspace_path: workspace_path.clone(),
+                        deliverable_paths: vec![],
+                        file_changes: changes,
+                        cancelled: true,
+                        agent_provider: Some("bob".into()),
+                        mode: Some(resume_mode.clone()),
+                    }.normalized(),
+                );
+                let service = app_handle.state::<BobService>();
+                service.sessions.lock().unwrap().remove(&sid);
+                return;
+            }
+            if let Some(Err(error)) = before_hook {
+                let _=run_bob_lifecycle_hooks(&app_handle,&options.plugin_hooks,"task_error",&sid,&cid,task_id.as_deref(),run_id.as_deref(),lifecycle_resumed).await;
+                drop(_workspace_mcp_overlay);
+                drop(checkpoint.take());
+                drop(_workspace_policy_lease);
+                let _ = app_handle.emit(
+                    "bob-session-done",
+                    BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
                         session_id: sid.clone(),
                         conversation_id: cid.clone(),
                         success: false,
@@ -2430,28 +3376,55 @@ impl BobService {
                         deliverable_paths: vec![],
                         file_changes: vec![],
                         cancelled: false,
-                    },
+                        agent_provider: Some("bob".into()),
+                        mode: Some(resume_mode.clone()),
+                    }.normalized(),
                 );
                 let service = app_handle.state::<BobService>();
                 service.sessions.lock().unwrap().remove(&sid);
                 return;
             }
 
-            let _approval_guard = WorkspaceApprovalGuard(
-                workspace_path
-                    .as_deref()
-                    .map(Path::new)
-                    .and_then(|workspace| {
-                        patch_workspace_bob_approval(
-                            workspace,
-                            &options.task_approval,
-                            options.subagents_enabled,
-                            options.sandbox_mode,
-                        )
-                        .ok()
-                    })
-                    .flatten(),
-            );
+            let patch_result = match workspace_path.as_deref() {
+                Some(workspace) => patch_workspace_bob_approval_with_protections(
+                    Path::new(workspace), &options.task_approval, options.subagents_enabled,
+                    protection_plan.legacy_sandbox, native_settings.as_ref(),
+                ),
+                None => Ok(None),
+            };
+            let patch_result = patch_result.and_then(|mut patch| {
+                if interactive_acp {
+                    if let Err(error)=patch_acp_session_settings(&mut patch, &options, &bob_mode) {
+                        if let Some(patch)=patch.take() { let _=restore_workspace_bob_approval(patch); }
+                        return Err(error);
+                    }
+                }
+                Ok(patch)
+            });
+            let _approval_guard = match patch_result {
+                Ok(patch) => WorkspaceApprovalGuard(patch),
+                Err(error) => {
+                    let _=run_bob_lifecycle_hooks(&app_handle,&options.plugin_hooks,"task_error",&sid,&cid,task_id.as_deref(),run_id.as_deref(),lifecycle_resumed).await;
+                    drop(_workspace_mcp_overlay);
+                    drop(checkpoint.take());
+                drop(_workspace_policy_lease);
+                    let _ = app_handle.emit("bob-session-done", BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
+                        session_id: sid.clone(), conversation_id: cid.clone(), success: false,
+                        full_output: String::new(), error: Some(format!("Configuration des protections impossible : {error}")),
+                        task_id: task_id.clone(), run_id: run_id.clone(), shell_task_id: None,
+                        workspace_path: workspace_path.clone(), deliverable_paths: vec![], file_changes: vec![],
+                        cancelled: false, agent_provider: Some("bob".into()), mode: Some(resume_mode.clone()),
+                    }.normalized());
+                    app_handle.state::<BobService>().sessions.lock().unwrap().remove(&sid);
+                    return;
+                }
+            };
+
+            if let Some(policy)=&native_compaction_policy {
+                let activity=BobActivityEvent{session_id:sid.clone(),conversation_id:cid.clone(),task_id:task_id.clone(),event_type:"compaction_policy".into(),title:Some("Native compaction policy".into()),content:None,tool_name:None,payload:policy.clone()};
+                let _=app_handle.emit("bob-activity",&activity);record_task_activity(&app_handle,task_id.as_deref(),run_id.as_deref(),&activity);
+            }
 
             // Build command
             let mut cmd = if let Some(sandbox) = &sandbox {
@@ -2461,6 +3434,18 @@ impl BobService {
                 BobService::apply_runtime_path_tokio(&mut cmd);
                 cmd
             };
+            if protection_plan.native_sandbox {
+                crate::security::terminal_sandbox::raise_nofile_limit_for_child(&mut cmd);
+                if let Some(scratch) = &native_scratch {
+                    let path = scratch.path().canonicalize().unwrap_or_else(|_|scratch.path().to_path_buf());
+                    cmd.env("TMPDIR",&path).env("TMP",&path).env("TEMP",&path);
+                    cmd.env("XDG_CACHE_HOME",path.join("cache"))
+                        .env("NPM_CONFIG_CACHE",path.join("npm-cache"))
+                        .env("YARN_CACHE_FOLDER",path.join("yarn-cache"))
+                        .env("PIP_CACHE_DIR",path.join("pip-cache"))
+                        .env("PYTHONPYCACHEPREFIX",path.join("python-cache"));
+                }
+            }
             if let Some(api_key) = api_key.as_deref() {
                 // Bob Shell 2.0 accepts both names. IBM's public documentation
                 // still documents BOBSHELL_API_KEY while current builds prefer
@@ -2574,31 +3559,50 @@ impl BobService {
                 cmd.env("PATH", bins.join(":"));
                 cmd.env("TECTONIC_UNTRUSTED_MODE", "1");
             }
-            cmd.arg("run");
-            cmd.arg("--format");
-            cmd.arg("stream-json");
+            cmd.arg(if interactive_acp { "acp" } else { "run" });
+            if !interactive_acp {
+                cmd.args(protection_plan.arguments(&bob_mode));
+                // Do not inherit an environment override that could disable the
+                // selected native sandbox. No sandbox-bypass flag is ever passed.
+                if protection_plan.native_sandbox {
+                    cmd.env_remove("BOB_SANDBOX");
+                }
+                if protection_plan.legacy_sandbox {
+                    cmd.env("BOB_SANDBOX", "false");
+                }
+                cmd.arg("--format");
+                cmd.arg("stream-json");
+            }
             cmd.arg("--accept-license");
-            if options.trust_workspace {
+            if interactive_acp && protection_plan.native_sandbox {
+                cmd.env("BOB_SANDBOX", "true");
+            }
+            if interactive_acp && protection_plan.legacy_sandbox {
+                cmd.env("BOB_SANDBOX", "false");
+            }
+            if options.trust_workspace || interactive_acp {
                 cmd.arg("--trust");
             }
             // Composer permissions use `.bob/settings.json` + approval cards
             // (Bob IDE). Do not pass `--disable-tool-groups` here: that removes
             // tools so the model soft-refuses and the card never appears.
 
-            if let Some(path) = project_path {
-                cmd.arg("--workspace");
-                cmd.arg(path);
-            }
+            if !interactive_acp {
+                if let Some(path) = project_path {
+                    cmd.arg("--workspace");
+                    cmd.arg(path);
+                }
 
-            if !bob_mode.is_empty() {
-                cmd.arg(format!("--mode={}", bob_mode));
-            }
+                if !bob_mode.is_empty() {
+                    cmd.arg(format!("--mode={}", bob_mode));
+                }
 
-            if let Some(max_turns) = options.max_turns.filter(|value| *value > 0) {
-                cmd.arg("--max-turns").arg(max_turns.to_string());
-            }
-            if let Some(max_cost) = options.max_cost.filter(|value| *value > 0.0) {
-                cmd.arg("--max-cost").arg(max_cost.to_string());
+                if let Some(max_turns) = options.max_turns.filter(|value| *value > 0) {
+                    cmd.arg("--max-turns").arg(max_turns.to_string());
+                }
+                if let Some(max_cost) = options.max_cost.filter(|value| *value > 0.0) {
+                    cmd.arg("--max-cost").arg(max_cost.to_string());
+                }
             }
             if !options.mcp_enabled {
                 cmd.arg("--disable-mcp");
@@ -2606,31 +3610,37 @@ impl BobService {
             if !options.subagents_enabled {
                 cmd.arg("--disable-subagents");
             }
-            if let Some(resume_task_id) = options.resume_task_id.as_deref() {
-                cmd.arg("--resume").arg(resume_task_id);
+            if !interactive_acp {
+                if let Some(resume_task_id) = options.resume_task_id.as_deref() {
+                    cmd.arg("--resume").arg(resume_task_id);
+                }
+
+                // Pass prompt as positional argument to ensure it doesn't wait on stdin EOF
+                let mut final_prompt = prompt.clone();
+                if final_prompt.to_lowercase().contains("tableau")
+                    || final_prompt.to_lowercase().contains("comparatif")
+                    || final_prompt.to_lowercase().contains("comparer")
+                {
+                    final_prompt.push_str("\n\nNote de formatage : Utilise des tableaux Markdown standards (GFM) avec des sauts de ligne réels entre chaque ligne du tableau.");
+                }
+                cmd.arg("--").arg(&final_prompt);
             }
 
-            // Pass prompt as positional argument to ensure it doesn't wait on stdin EOF
-            let mut final_prompt = prompt.clone();
-            if final_prompt.to_lowercase().contains("tableau")
-                || final_prompt.to_lowercase().contains("comparatif")
-                || final_prompt.to_lowercase().contains("comparer")
-            {
-                final_prompt.push_str("\n\nNote de formatage : Utilise des tableaux Markdown standards (GFM) avec des sauts de ligne réels entre chaque ligne du tableau.");
-            }
-            cmd.arg(&final_prompt);
-
-            cmd.stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
+            cmd.stdin(if interactive_acp {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
             isolate_bob_process_group(&mut cmd);
 
             let mut child: Child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
                     error!("Failed to spawn Bob: {}", e);
-                    let _ = run_plugin_hooks(
+                    let _ = run_bob_lifecycle_hooks(
                         &app_handle,
                         &options.plugin_hooks,
                         "task_error",
@@ -2638,11 +3648,16 @@ impl BobService {
                         &cid,
                         task_id.as_deref(),
                         run_id.as_deref(),
-                    )
+                     lifecycle_resumed,)
                     .await;
+                    drop(_approval_guard);
+                    drop(_workspace_mcp_overlay);
+                    drop(checkpoint.take());
+                drop(_workspace_policy_lease);
                     let _ = app_handle.emit(
                         "bob-session-done",
                         BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
                             session_id: sid.clone(),
                             conversation_id: cid.clone(),
                             success: false,
@@ -2655,7 +3670,9 @@ impl BobService {
                             deliverable_paths: vec![],
                             file_changes: vec![],
                             cancelled: false,
-                        },
+                            agent_provider: Some("bob".into()),
+                            mode: Some(resume_mode.clone()),
+                        }.normalized(),
                     );
                     let service = app_handle.state::<BobService>();
                     service.sessions.lock().unwrap().remove(&sid);
@@ -2671,25 +3688,46 @@ impl BobService {
 
             let stdout = child.stdout.take().expect("stdout piped");
             let stderr = child.stderr.take().expect("stderr piped");
+            let (stdout, acp_control): (Box<dyn tokio::io::AsyncRead + Unpin + Send>, _) = if interactive_acp {
+                let (stream, control) = crate::services::bob_acp::start_with_checkpoint(stdout, child.stdin.take().expect("ACP stdin piped"), crate::services::bob_acp::Config {
+                    workspace: workspace_path.clone().unwrap_or_default(), mode: bob_mode.clone(),
+                    resume: options.resume_task_id.clone(), prompt: prompt.clone(), display: options.objective.clone(),
+                }, Some(native_capture));
+                if let Some(session)=app_handle.state::<BobService>().sessions.lock().unwrap().get_mut(&sid) { session.acp_tx=Some(control.clone()); }
+                (Box::new(stream),Some(control))
+            } else { (Box::new(stdout),None) };
 
+            let protection_activity = BobActivityEvent {
+                session_id: sid.clone(), conversation_id: cid.clone(), task_id: task_id.clone(),
+                event_type: "protection_finished".into(), title: Some("Execution protections".into()),
+                content: Some(protection_plan.summary(ui_locale)), tool_name: None,
+                payload: serde_json::json!({"commandSecurity":protection_plan.command_security,"nativeSandbox":protection_plan.native_sandbox,"macosSandbox":protection_plan.legacy_sandbox,"fallbackReason":protection_plan.fallback_reason}),
+            };
+            let _ = app_handle.emit("bob-activity", &protection_activity);
+            record_task_activity(&app_handle,task_id.as_deref(),run_id.as_deref(),&protection_activity);
+            let mut protection_blocks = HashSet::new();
             let mut stdout_reader = BufReader::new(stdout).lines();
             let mut stderr_reader = BufReader::new(stderr).lines();
             let mut full_output = String::new();
+            let mut acp_mode = bob_mode.clone();
+            let mut publication_output = String::new();
             let mut shell_task_id: Option<String> = None;
             let mut active_tools = HashMap::<String, ActiveTool>::new();
             let mut prompted_permission_groups = HashSet::<String>::new();
+            let mut spawned_pack_agent_ids = HashSet::<String>::new();
             let mut protocol_error: Option<String> = None;
+            let mut received_done = false;
             let mut applied_session_cost = 0.0;
             let mut last_text_snapshot = String::new();
             let mut separate_next_text = false;
-            let sandbox_home_watch = sandbox.as_ref().map(|s| s.home().to_path_buf());
-            let sandbox_deadline = sandbox.as_ref().map(|_| {
-                tokio::time::Instant::now()
-                    + crate::security::terminal_sandbox::SANDBOX_WALL_CLOCK
+            let sandbox_home_watch = sandbox.as_ref().map(|s| s.home().to_path_buf())
+                .or_else(|| native_scratch.as_ref().map(|scratch| scratch.path().to_path_buf()));
+            let sandbox_deadline = options.sandbox_mode.then(|| {
+                tokio::time::Instant::now() + crate::security::terminal_sandbox::SANDBOX_WALL_CLOCK
             });
-            let mut sandbox_home_ticker = sandbox_home_watch.as_ref().map(|_| {
-                tokio::time::interval(Duration::from_secs(15))
-            });
+            let mut sandbox_home_ticker = sandbox_home_watch
+                .as_ref()
+                .map(|_| tokio::time::interval(Duration::from_secs(15)));
             if let Some(ticker) = sandbox_home_ticker.as_mut() {
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             }
@@ -2700,23 +3738,63 @@ impl BobService {
                     // Cancellation
                     _ = &mut cancel_rx => {
                         info!("Session {} cancelled", sid);
+                        if let Some(control)=&acp_control {
+                            let _=control.try_send(crate::services::bob_acp::Control::Cancel);
+                            // Drain the adapter while Bob persists cancellation and runs native
+                            // SessionEnd hooks. Never replay those hooks from BobWork.
+                            let _=tokio::time::timeout(Duration::from_secs(40),async {
+                                while let Ok(Some(line))=stdout_reader.next_line().await {
+                                    let Ok(mut value)=serde_json::from_str::<serde_json::Value>(&line) else {continue;};
+                                    crate::security::secret_redaction::redact_json(&mut value);
+                                    if let Some(protocol)=interpret_protocol_event(&value){
+                                        if matches!(protocol.event_type.as_str(),"session_closing"|"session_closed"|"session_metrics"|"compaction_completed") {
+                                            if protocol.event_type=="compaction_completed" {
+                                                let db=app_handle.state::<crate::db::Database>();
+                                                if !crate::services::bob_session::record_compaction(&db,&cid,&protocol.payload).unwrap_or(false){continue;}
+                                            }
+                                            let activity=BobActivityEvent{session_id:sid.clone(),conversation_id:cid.clone(),task_id:task_id.clone(),event_type:protocol.event_type,title:protocol.title,content:protocol.content,tool_name:None,payload:protocol.payload};
+                                            let _=app_handle.emit("bob-activity",&activity);
+                                            record_task_activity(&app_handle,task_id.as_deref(),run_id.as_deref(),&activity);
+                                        }
+                                    }
+                                }
+                            }).await;
+                            crate::services::bob_acp::finish_permissions(&app_handle,&sid);
+                        }
                         terminate_bob_process_group(&mut child).await;
-                        let _ = run_plugin_hooks(
+                        if let (Some(history),Some(sandbox))=(&acp_history,&sandbox) {
+                            let db=app_handle.state::<crate::db::Database>();
+                            if let Err(error)=history.save_from(&db,&cid,sandbox.home()) {
+                                tracing::error!("ACP history save failed after interruption: {error}");
+                                shell_task_id=None;
+                            }
+                        }
+                        let _ = run_bob_lifecycle_hooks(
                             &app_handle,
                             &options.plugin_hooks,
-                            "task_error",
+                            "task_cancelled",
                             &sid,
                             &cid,
                             task_id.as_deref(),
                             run_id.as_deref(),
-                        ).await;
+                         lifecycle_resumed,).await;
+                        let cancelled_file_changes = {
+                            let changes = filter_published_file_changes(workspace_file_changes(
+                                workspace_path.as_deref().map(Path::new), &initial_workspace,
+                            ));
+                            revert_unauthorized_workspace_writes(changes, edit_denied).0
+                        };
                         drop(_approval_guard);
+                        drop(_workspace_mcp_overlay);
+                        drop(checkpoint.take());
+                drop(_workspace_policy_lease);
                         let service = app_handle.state::<BobService>();
                         service.sessions.lock().unwrap().remove(&sid);
                         // Keep the resume template: « Autoriser une fois » cancels
                         // this blocked run; resume starts only after this guard
                         // has released workspace settings (queued grant).
                         let _ = app_handle.emit("bob-session-done", BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
                             session_id: sid.clone(),
                             conversation_id: cid.clone(),
                             success: false,
@@ -2727,15 +3805,11 @@ impl BobService {
                             shell_task_id: shell_task_id.clone(),
                             workspace_path: workspace_path.clone(),
                             deliverable_paths: vec![],
-                            file_changes: {
-                                let changes = filter_published_file_changes(workspace_file_changes(
-                                    workspace_path.as_deref().map(Path::new),
-                                    &initial_workspace,
-                                ));
-                                revert_unauthorized_workspace_writes(changes, edit_denied).0
-                            },
+                            file_changes: cancelled_file_changes,
                             cancelled: true,
-                        });
+                            agent_provider: Some("bob".into()),
+                            mode: Some(resume_mode.clone()),
+                        }.normalized());
                         if let Some(tid) = task_id.clone() {
                             if let Some((group, duration)) = service.take_permission_grant(&tid) {
                                 let db = app_handle.state::<crate::db::Database>();
@@ -2827,6 +3901,18 @@ impl BobService {
                                 // Attempt to parse as JSON if output-format is stream-json
                                 if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&clean) {
                                     crate::security::secret_redaction::redact_json(&mut parsed);
+                                    if parsed["type"]=="acp_permission" {
+                                        if let Some(control)=&acp_control {
+                                            if let Err(error)=crate::services::bob_acp::register_permission(&app_handle,&sid,&cid,task_id.as_deref(),control,&parsed) {
+                                                protocol_error=Some(error.to_string());
+                                                let _=control.try_send(crate::services::bob_acp::Control::Cancel);
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    if bob_protocol_has_done(&parsed) {
+                                        received_done = true;
+                                    }
                                     if shell_task_id.is_none() {
                                         shell_task_id = find_json_string(&parsed, &["rootTaskId", "root_task_id", "taskId", "task_id"]);
                                         if let Some(id) = shell_task_id.as_deref() {
@@ -2839,6 +3925,24 @@ impl BobService {
                                     }
 
                                     if let Some(mut protocol) = interpret_protocol_event(&parsed) {
+                                        if protocol.event_type=="current_mode_update" {
+                                            if let Some(next)=protocol.payload["currentModeId"].as_str().map(str::to_string) {
+                                                let changed=next!=acp_mode;
+                                                protocol.payload["changed"]=serde_json::json!(changed);
+                                                if changed {
+                                                    acp_mode=next.clone(); resume_mode=next.clone();
+                                                    if let Some(session)=app_handle.state::<BobService>().sessions.lock().unwrap().get_mut(&sid) { session.mode=next.clone(); }
+                                                    let db=app_handle.state::<crate::db::Database>();
+                                                    let _=crate::services::conversation::ConversationService::new().set_mode(&db,&cid,&next);
+                                                }
+                                            }
+                                        }
+                                        for agent_id in started_pack_agent_ids(
+                                            &protocol,
+                                            &options.pack_agents,
+                                        ) {
+                                            spawned_pack_agent_ids.insert(agent_id);
+                                        }
                                         let protocol_tool_id = find_json_string(
                                             &protocol.payload,
                                             &["tool_id", "toolId", "tool_use_id", "toolUseId"],
@@ -2866,6 +3970,25 @@ impl BobService {
                                                 .as_deref()
                                                 .and_then(|tool_id| active_tools.remove(tool_id))
                                             {
+                                                if protocol.event_type == "tool_finished" && options.mcp_enabled {
+                                                    let mut env = options.db_environment.clone();
+                                                    env.insert("BOB_WORK_ALLOW_VISIBLE_CHROME".into(), if options.allow_visible_chrome { "1" } else { "0" }.into());
+                                                    #[cfg(target_os = "macos")]
+                                                    for (key,value) in crate::macos_applescript_bridge::identity_env_pairs() { env.insert(key.into(),value.into()); }
+                                                    let output = protocol.payload.get("output").or_else(||protocol.payload.get("result")).cloned().unwrap_or(serde_json::Value::Null);
+                                                    let output = output.as_str().and_then(|text|serde_json::from_str(text).ok()).unwrap_or(output);
+                                                    let db = app_handle.state::<crate::db::Database>();
+                                                    match crate::services::mcp_apps::register_completed(&db,&cid,&active.name,&active.parameters,&output,&env) {
+                                                        Ok(Some(reference)) => { protocol.payload["mcpApp"] = reference; }
+                                                        Ok(None) => {},
+                                                        Err(error) => tracing::debug!("Bob Shell MCP App unavailable: {error}"),
+                                                    }
+                                                }
+                                                if crate::services::bob_protections::blocked(&protocol.payload).is_some() {
+                                                    if let Some(command) = active.parameters.get("command").and_then(|value|value.as_str()) {
+                                                        protocol.payload["command"] = serde_json::json!(Self::redact_secrets(command));
+                                                    }
+                                                }
                                                 protocol.tool_name = Some(active.name.clone());
                                                 protocol.title = Some(tool_activity_title(
                                                     &active.name,
@@ -2878,12 +4001,24 @@ impl BobService {
                                                 ));
                                             }
                                         }
+                                        let completed_command = protocol.event_type == "tool_finished"
+                                            && matches!(protocol.tool_name.as_deref(), Some("execute_command" | "run_command"));
+                                        if completed_command || matches!(protocol.event_type.as_str(), "tool_error" | "error") {
+                                            if let Some(block) = crate::services::bob_protections::blocked(&protocol.payload) {
+                                                emit_protection_block(&app_handle,&sid,&cid,task_id.as_deref(),run_id.as_deref(),block,&mut protection_blocks);
+                                                if protocol.event_type == "error" {
+                                                    // A blocked tool can be followed by permitted actions.
+                                                    // The Shell's terminal result still determines task success.
+                                                    protocol.event_type = "tool_error".into();
+                                                }
+                                            }
+                                        }
                                         relabel_denied_workspace_write(
                                             &mut protocol,
                                             edit_denied,
                                             ui_locale,
                                         );
-                                        if protocol.event_type == "tool_started" {
+                                        if !interactive_acp && protocol.event_type == "tool_started" {
                                             if let Some(tool_name) = protocol.tool_name.as_deref() {
                                                 let parameters = protocol
                                                     .payload
@@ -2924,6 +4059,7 @@ impl BobService {
                                             }
                                             separate_next_text = false;
                                             full_output.push_str(&delta);
+                                            publication_output.push_str(&delta);
                                             let _ = app_handle.emit("bob-token", BobTokenEvent {
                                                 session_id: sid.clone(),
                                                 conversation_id: cid.clone(),
@@ -2940,6 +4076,7 @@ impl BobService {
                                         ) {
                                             last_text_snapshot.clear();
                                             separate_next_text = true;
+                                            publication_output.clear();
                                         }
 
                                         if protocol.event_type == "error" {
@@ -2958,7 +4095,20 @@ impl BobService {
                                             });
                                         }
 
+                                        if !interactive_acp && protocol.event_type=="run_finished" {
+                                            let activity=BobActivityEvent{session_id:sid.clone(),conversation_id:cid.clone(),task_id:task_id.clone(),event_type:"session_metrics".into(),title:Some("Bob session measurements".into()),content:None,tool_name:None,payload:crate::services::bob_session::headless_metrics(&protocol.payload,run_started.elapsed().as_millis() as u64)};
+                                            let _=app_handle.emit("bob-activity",&activity);
+                                            record_task_activity(&app_handle,task_id.as_deref(),run_id.as_deref(),&activity);
+                                        }
+                                        if protocol.event_type=="compaction_completed" {
+                                            let db=app_handle.state::<crate::db::Database>();
+                                            if !crate::services::bob_session::record_compaction(&db,&cid,&protocol.payload).unwrap_or(false){continue;}
+                                        }
                                         if protocol.event_type != "text" {
+                                            let mut activity_payload = protocol.payload.clone();
+                                            if let Some(payload) = activity_payload.as_object_mut() {
+                                                payload.insert("mode".into(), serde_json::json!(resume_mode));
+                                            }
                                             let activity = BobActivityEvent {
                                                 session_id: sid.clone(),
                                                 conversation_id: cid.clone(),
@@ -2967,7 +4117,7 @@ impl BobService {
                                                 title: protocol.title.clone(),
                                                 content: protocol.content.clone(),
                                                 tool_name: protocol.tool_name.clone(),
-                                                payload: protocol.payload.clone(),
+                                                payload: activity_payload,
                                             };
                                             let _ = app_handle.emit("bob-activity", &activity);
                                             record_task_activity(&app_handle, task_id.as_deref(), run_id.as_deref(), &activity);
@@ -3003,17 +4153,6 @@ impl BobService {
                                         for source in collect_sources(&parsed) {
                                             record_task_source(&app_handle, task_id.as_deref(), run_id.as_deref(), &source);
                                         }
-                                        if matches!(protocol.event_type.as_str(), "tool_finished" | "tool_error")
-                                            && !(edit_denied
-                                                && protocol
-                                                    .tool_name
-                                                    .as_deref()
-                                                    .is_some_and(is_workspace_write_tool))
-                                        {
-                                            for path in collect_existing_paths(&parsed) {
-                                                record_task_file(&app_handle, task_id.as_deref(), run_id.as_deref(), &path);
-                                            }
-                                        }
                                         continue;
                                     }
 
@@ -3023,6 +4162,7 @@ impl BobService {
                                         if step_type != Some("thought") {
                                             if let Some(delta) = step.get("text_delta").and_then(|v| v.as_str()) {
                                             full_output.push_str(delta);
+                                            publication_output.push_str(delta);
                                             let _ = app_handle.emit("bob-token", BobTokenEvent {
                                                 session_id: sid.clone(),
                                                 conversation_id: cid.clone(),
@@ -3036,6 +4176,7 @@ impl BobService {
 
                                         // Handle tool_call
                                         if let Some(tool) = step.get("tool_call") {
+                                            publication_output.clear();
                                             if let Some(name) = tool.get("name").and_then(|v| v.as_str()) {
                                                 let parameters = tool
                                                     .get("parameters")
@@ -3252,6 +4393,8 @@ impl BobService {
                                         // Handle full message response
                                         if let Some(content) = parsed.get("content").and_then(|v| v.as_str()) {
                                             full_output.push_str(content);
+                                            publication_output.clear();
+                                            publication_output.push_str(content);
                                             let _ = app_handle.emit("bob-token", BobTokenEvent {
                                                 session_id: sid.clone(),
                                                 conversation_id: cid.clone(),
@@ -3266,6 +4409,8 @@ impl BobService {
                                     // Fallback if not JSON
                                     full_output.push_str(&clean);
                                     full_output.push('\n');
+                                    publication_output.push_str(&clean);
+                                    publication_output.push('\n');
                                     debug!("Bob stdout: {}", clean);
                                     let _ = app_handle.emit("bob-token", BobTokenEvent {
                                         session_id: sid.clone(),
@@ -3287,10 +4432,19 @@ impl BobService {
                         if let Ok(Some(raw)) = line {
                             let clean = Self::redact_secrets(&strip_ansi(&raw));
                             debug!("Bob stderr: {}", clean);
+                            if let Some(block) = crate::services::bob_protections::blocked(&serde_json::json!(clean)) {
+                                emit_protection_block(&app_handle,&sid,&cid,task_id.as_deref(),run_id.as_deref(),block,&mut protection_blocks);
+                                continue;
+                            }
                             let sandbox_mapped = options.sandbox_mode
                                 .then(|| map_sandbox_os_error(&clean))
                                 .flatten();
                             let report = sandbox_mapped.unwrap_or_else(|| clean.clone());
+                            if let Some(mut block) = crate::services::bob_protections::blocked(&serde_json::json!(report)) {
+                                if protection_plan.native_sandbox { block.kind = "native_sandbox".into(); }
+                                emit_protection_block(&app_handle,&sid,&cid,task_id.as_deref(),run_id.as_deref(),block,&mut protection_blocks);
+                                continue;
+                            }
                             if report.to_lowercase().contains("error")
                                 || report.to_lowercase().contains("budget")
                                 || report.to_lowercase().contains("api key")
@@ -3312,25 +4466,76 @@ impl BobService {
                 }
             }
 
-            // Wait for process exit
-            let status = child.wait().await.ok();
+            // ACP closes stdin after its terminal response. Bound server teardown;
+            // a server that stays alive must not leave a conversation stuck.
+            let status = if interactive_acp {
+                crate::services::bob_acp::finish_permissions(&app_handle,&sid);
+                match tokio::time::timeout(Duration::from_secs(3),child.wait()).await {
+                    Ok(status)=>status.ok(),
+                    Err(_)=>{ terminate_bob_process_group(&mut child).await; None }
+                }
+            } else { child.wait().await.ok() };
+            if let (Some(history),Some(sandbox))=(&acp_history,&sandbox) {
+                let db=app_handle.state::<crate::db::Database>();
+                if let Err(error)=history.save_from(&db,&cid,sandbox.home()) {
+                    protocol_error=Some(format!("Historique ACP non sauvegardé : {error}"));
+                    shell_task_id=None;
+                }
+            }
+            if let Some(message)=protocol_error.as_deref().and_then(|message|crate::services::bob_auth::auth_error(message,options.interactive)){
+                protocol_error=Some(message);
+            }
             let mut success =
                 status.map(|s| s.success()).unwrap_or(false) && protocol_error.is_none();
 
-            let hook_event = if success { "after_task" } else { "task_error" };
-            if let Err(error) = run_plugin_hooks(
-                &app_handle,
-                &options.plugin_hooks,
-                hook_event,
-                &sid,
-                &cid,
-                task_id.as_deref(),
-                run_id.as_deref(),
-            )
-            .await
-            {
+            if success && !received_done {
                 success = false;
-                protocol_error = Some(error);
+                protocol_error = Some(
+                    "Le flux Bob Shell s’est fermé sans événement terminal `done`/`result`; la tâche est refusée pour éviter un faux succès."
+                        .into(),
+                );
+            }
+
+            if success && !options.pack_agents.is_empty() {
+                let missing = options
+                    .pack_agents
+                    .iter()
+                    .filter(|agent| !spawned_pack_agent_ids.contains(&agent.id))
+                    .map(|agent| agent.name.clone())
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    success = false;
+                    protocol_error = Some(format!(
+                        "Bob Shell a terminé sans lancer les agents autonomes demandés : {}.",
+                        missing.join(", ")
+                    ));
+                }
+            }
+
+            let hook_event = if success { "after_task" } else { "task_error" };
+            let mut cancelled_after_run = false;
+            tokio::select! {
+                _ = &mut cancel_rx => {
+                    success = false;
+                    cancelled_after_run = true;
+                    protocol_error = Some("Session interrompue.".into());
+                }
+                result = run_bob_lifecycle_hooks(
+                    &app_handle,
+                    &options.plugin_hooks,
+                    hook_event,
+                    &sid,
+                    &cid,
+                    task_id.as_deref(),
+                    run_id.as_deref(),
+                 lifecycle_resumed,) => if let Err(error) = result {
+                    success = false;
+                    protocol_error = Some(error);
+                }
+            }
+
+            if cancelled_after_run {
+                let _=run_bob_lifecycle_hooks(&app_handle,&options.plugin_hooks,"task_cancelled",&sid,&cid,task_id.as_deref(),run_id.as_deref(),lifecycle_resumed).await;
             }
 
             info!("Bob session {} done, success={}", sid, success);
@@ -3346,14 +4551,17 @@ impl BobService {
                 unauthorized_edit_notice_for_locale(ui_locale, &removed_unauthorized, &file_changes)
             {
                 full_output.push_str(&notice);
-                let _ = app_handle.emit("bob-token", BobTokenEvent {
-                    session_id: sid.clone(),
-                    conversation_id: cid.clone(),
-                    chunk: Self::redact_secrets(&notice),
-                    is_final: false,
-                    event_type: "error".to_string(),
-                    task_id: task_id.clone(),
-                });
+                let _ = app_handle.emit(
+                    "bob-token",
+                    BobTokenEvent {
+                        session_id: sid.clone(),
+                        conversation_id: cid.clone(),
+                        chunk: Self::redact_secrets(&notice),
+                        is_final: false,
+                        event_type: "error".to_string(),
+                        task_id: task_id.clone(),
+                    },
+                );
             }
             let mut deliverable_paths = collect_deliverable_file_paths_in_workspace(
                 &full_output,
@@ -3424,11 +4632,145 @@ impl BobService {
             }
             deliverable_paths = filter_accessible_deliverable_paths(deliverable_paths);
             file_changes = filter_published_file_changes(file_changes);
-            suppress_office_helper_python(&mut deliverable_paths, &mut file_changes);
+            let _ = supervise_delivery_publication(
+                &mut deliverable_paths,
+                &mut file_changes,
+                &publication_output,
+                workspace_path.as_deref().map(Path::new),
+                task_id.as_deref(),
+            );
 
+            // Bob Shell's zero exit status only means the process stopped
+            // cleanly. The GoalEvaluator owns the completion decision.
+            let mut supervisor_repair_issues = Vec::new();
+            if success {
+                if let Some(current_task_id) = task_id.as_deref() {
+                    let db = app_handle.state::<crate::db::Database>();
+                    let task_service = crate::services::task::TaskService::new();
+                    let objective = task_service
+                        .get_by_id(&db, current_task_id)
+                        .ok()
+                        .flatten()
+                        .map(|task| task.objective)
+                        .unwrap_or_else(|| prompt.clone());
+                    let plan_activities = crate::services::conversation::ConversationService::new()
+                        .get_by_id(&db, &cid)
+                        .ok()
+                        .flatten()
+                        .map(|conversation| conversation.plan_activities)
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    let plan_steps = crate::services::goal_evaluator::plan_steps_from_activities(
+                        &plan_activities,
+                        &resume_mode,
+                    );
+                    let plan_labels = plan_steps
+                        .iter()
+                        .map(|step| step.content.clone())
+                        .collect::<Vec<_>>();
+                    let has_structured_result =
+                        parse_structured_delivery_result(&publication_output).is_some();
+                    let mut delivery_issues = if !mode_allows_execution(&resume_mode)
+                        || has_structured_result
+                    {
+                        Vec::new()
+                    } else {
+                        workspace_path
+                            .as_deref()
+                            .map(Path::new)
+                            .filter(|path| path.is_dir())
+                            .map(|workspace| {
+                                crate::services::deliverable_contract::requested_deliverable_issues_with_plugins(
+                                    workspace,
+                                    &initial_workspace,
+                                    &objective,
+                                    &plan_labels,
+                                    "",
+                                    &options.plugin_manifests,
+                                )
+                            })
+                            .unwrap_or_default()
+                    };
+                    delivery_issues.extend(structured_delivery_issues(
+                        &publication_output,
+                        workspace_path.as_deref().map(Path::new),
+                        !options.pack_agents.is_empty(),
+                    ));
+                    if !delivery_issues.is_empty()
+                        && options.delivery_repair_attempt < max_delivery_repair_attempts(&options)
+                    {
+                        supervisor_repair_issues = delivery_issues;
+                    } else {
+                        let delivery_error = (!delivery_issues.is_empty()).then(|| {
+                            format!(
+                                "Contrat de livraison non satisfait : {}",
+                                delivery_issues.join(" ; ")
+                            )
+                        });
+                        let evaluation = crate::services::goal_evaluator::GoalEvaluator::evaluate(
+                            &crate::services::goal_evaluator::GoalEvalInput {
+                                mode: resume_mode.clone(),
+                                objective,
+                                cancelled: false,
+                                awaiting_permission: false,
+                                runtime_success: delivery_error.is_none(),
+                                error: delivery_error,
+                                plan_steps: plan_steps.clone(),
+                                file_changes_count: file_changes.len(),
+                                output_excerpt: full_output.chars().take(800).collect(),
+                            },
+                        );
+                        if let Err(error) = crate::services::agent_state::AgentStateStore::new()
+                            .apply_goal_evaluation(&db, current_task_id, &evaluation, &plan_steps)
+                        {
+                            tracing::warn!("GoalEvaluator Bob dual-write failed: {error}");
+                        }
+                        (success, protocol_error) =
+                            evaluation.constrain_outcome(success, protocol_error);
+                    }
+                }
+            }
+
+            if !supervisor_repair_issues.is_empty() {
+                let service = app_handle.state::<BobService>();
+                service.sessions.lock().unwrap().remove(&sid);
+                if let Some(tid) = task_id.as_deref() {
+                    if let Some(shell) = shell_task_id.as_deref() {
+                        if let Some(mut launch) = service.permission_resume_template(tid) {
+                            launch.options.resume_task_id = Some(shell.to_string());
+                            service.set_permission_resume_template(tid, launch);
+                        }
+                    }
+                    let db = app_handle.state::<crate::db::Database>();
+                    if service
+                        .start_targeted_delivery_repair(
+                            app_handle.clone(),
+                            &db,
+                            tid,
+                            &supervisor_repair_issues,
+                        )
+                        .is_ok()
+                    {
+                        let _ = app_handle.emit("task-updated", tid);
+                        return;
+                    }
+                }
+                success = false;
+                protocol_error = Some(format!(
+                    "Contrat de livraison non satisfait : {}",
+                    supervisor_repair_issues.join(" ; ")
+                ));
+            }
+
+            full_output = strip_machine_payloads_for_display(&full_output);
+            full_output = strip_redundant_deliverable_links(&full_output, &deliverable_paths);
+            full_output = append_verified_deliverable_links(&full_output, &deliverable_paths);
+            drop(_workspace_mcp_overlay);
+            drop(checkpoint.take());
+                drop(_workspace_policy_lease);
             let _ = app_handle.emit(
                 "bob-session-done",
                 BobSessionDoneEvent {
+                        awaiting_permission: false, outcome: None,
                     session_id: sid.clone(),
                     conversation_id: cid,
                     success,
@@ -3444,8 +4786,10 @@ impl BobService {
                     workspace_path: workspace_path.clone(),
                     deliverable_paths,
                     file_changes,
-                    cancelled: false,
-                },
+                    cancelled: cancelled_after_run,
+                    agent_provider: Some("bob".into()),
+                    mode: Some(resume_mode.clone()),
+                }.normalized(),
             );
 
             let service = app_handle.state::<BobService>();
@@ -3478,8 +4822,10 @@ impl BobService {
     }
 
     pub fn list_slash_commands(&self) -> Vec<crate::services::bob_slash_commands::BobSlashCommand> {
+        let path = self.bob_path.lock().unwrap().clone();
+        let version = path.as_deref().and_then(|path| self.get_version_sync(path));
         crate::services::bob_slash_commands::list_slash_commands(
-            self.bob_path.lock().unwrap().as_deref(),
+            path.as_deref(), version.as_deref(),
         )
     }
 
@@ -3497,13 +4843,16 @@ impl BobService {
             .clone()
             .ok_or_else(|| AppError::BobNotFound("Bob non détecté".into()))?;
         let api_key = self.api_key();
+        let command_security = self.get_help_output(&bob_path).is_some_and(|help| help.contains("--command-security"));
         let mut cmd = TokioCommand::new(bob_path);
         Self::apply_runtime_path_tokio(&mut cmd);
         if let Some(api_key) = api_key.as_deref() {
             cmd.env("BOB_API_KEY", api_key);
             cmd.env("BOBSHELL_API_KEY", api_key);
         }
-        cmd.arg("run")
+        cmd.arg("run");
+        if command_security { cmd.arg("--command-security"); }
+        cmd
             .arg("--format")
             .arg("stream-json")
             .arg("--max-turns")
@@ -3539,14 +4888,18 @@ impl BobService {
         Ok(())
     }
 
-    pub async fn generate_conversation_title(&self, first_prompt: &str) -> AppResult<String> {
+    pub async fn generate_conversation_title(
+        &self,
+        first_prompt: &str,
+        runtime: &TitleGenerationRuntime,
+    ) -> AppResult<String> {
+        if crate::services::ica::is_ica_provider(&runtime.provider) {
+            return generate_ica_conversation_title(first_prompt, runtime).await;
+        }
         let request = title_generation_prompt(first_prompt);
         // Prefer a direct inference HTTP call (no Bob Shell / MCP / tools).
-        match crate::services::bob_inference::chat_completion_text(
-            "Tu génères uniquement un titre de conversation. 3 à 7 mots, même langue que la demande, 60 caractères max, aucun guillemet, aucun préfixe, aucune explication, aucun point final.",
-            &request,
-        )
-        .await
+        match crate::services::bob_inference::chat_completion_text(TITLE_SYSTEM_PROMPT, &request)
+            .await
         {
             Ok(raw) => {
                 if let Some(title) = normalize_generated_title(&raw) {
@@ -3554,7 +4907,9 @@ impl BobService {
                 }
             }
             Err(error) => {
-                tracing::debug!("Direct title inference unavailable, falling back to bob run: {error}");
+                tracing::debug!(
+                    "Direct title inference unavailable, falling back to bob run: {error}"
+                );
             }
         }
 
@@ -3566,13 +4921,16 @@ impl BobService {
             .ok_or_else(|| AppError::BobNotFound("Bob non détecté".into()))?;
         let api_key = self.api_key();
 
+        let command_security = self.get_help_output(&bob_path).is_some_and(|help| help.contains("--command-security"));
         let mut cmd = TokioCommand::new(bob_path);
         Self::apply_runtime_path_tokio(&mut cmd);
         if let Some(api_key) = api_key.as_deref() {
             cmd.env("BOB_API_KEY", api_key);
             cmd.env("BOBSHELL_API_KEY", api_key);
         }
-        cmd.arg("run")
+        cmd.arg("run");
+        if command_security { cmd.arg("--command-security"); }
+        cmd
             .arg("--format")
             .arg("stream-json")
             .arg("--mode=ask")
@@ -3671,9 +5029,7 @@ impl BobService {
             .unwrap_or("")
             .is_empty();
         let ui_locale = match crate::services::settings::SettingsService::new().get(db) {
-            Ok(settings) => {
-                crate::services::agent_locale::resolve_app_locale(&settings.language)
-            }
+            Ok(settings) => crate::services::agent_locale::resolve_app_locale(&settings.language),
             Err(_) => crate::services::agent_locale::AppLocale::En,
         };
         launch.prompt = permission_resume_prompt_for_locale(
@@ -3685,11 +5041,6 @@ impl BobService {
         );
         launch.session_id = format!("sess_{}", uuid::Uuid::new_v4());
         launch.options.task_id = Some(task_id.to_string());
-        if let Ok(run) =
-            crate::services::task::TaskService::new().start_run(db, task_id, &launch.session_id)
-        {
-            launch.options.run_id = Some(run.id);
-        }
         self.start_streaming_session(
             app_handle,
             launch.session_id,
@@ -3701,6 +5052,173 @@ impl BobService {
         )
     }
 
+    fn start_targeted_delivery_repair<R: tauri::Runtime>(
+        &self,
+        app_handle: tauri::AppHandle<R>,
+        _db: &crate::db::Database,
+        task_id: &str,
+        issues: &[String],
+    ) -> AppResult<()> {
+        let Some(mut launch) = self.permission_resume_template(task_id) else {
+            return Err(AppError::BobExecutionFailed(
+                "Contexte de correction ciblée introuvable.".into(),
+            ));
+        };
+        launch.options.delivery_repair_attempt =
+            launch.options.delivery_repair_attempt.saturating_add(1);
+        launch.prompt = format!(
+            "CORRECTION CIBLÉE — tentative {}. Ne rejoue pas le plan et ne recommence pas les étapes déjà valides. Reprends le workspace actuel, corrige uniquement les problèmes du superviseur, vérifie les fichiers, puis rends une nouvelle réponse finale avec <bob-result>.\n\nProblèmes :\n- {}",
+            launch.options.delivery_repair_attempt,
+            issues.join("\n- ")
+        );
+        launch.session_id = format!("sess_{}", uuid::Uuid::new_v4());
+        launch.options.task_id = Some(task_id.to_string());
+        self.start_streaming_session(
+            app_handle,
+            launch.session_id,
+            launch.conversation_id,
+            launch.mode,
+            launch.prompt,
+            launch.project_path,
+            launch.options,
+        )
+    }
+
+    pub async fn review_code_prompt(&self, request_id: &str, prompt: &str) -> AppResult<String> {
+        use tokio::io::AsyncWriteExt;
+        struct Guard<'a> {
+            service: &'a BobService,
+            id: String,
+        }
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.service.sessions.lock().unwrap().remove(&self.id);
+            }
+        }
+        if self.bob_path.lock().unwrap().is_none() {
+            let _ = self.detect();
+        }
+        let (child, mut cancel_rx, guard) = {
+            let _installation = crate::services::bob_installation::operation_guard()?;
+            let path = self.bob_path.lock().unwrap().clone().ok_or_else(|| {
+                AppError::BobNotFound("Bob Shell est requis pour cette revue.".into())
+            })?;
+            let workspace = tempfile::tempdir()?;
+            let mut sandbox = crate::security::terminal_sandbox::TerminalSandbox::with_extra_reads(
+                workspace.path(),
+                Path::new(&path),
+                &[],
+            )?;
+            let api_key = self.api_key();
+            if api_key.is_none(){
+                if !crate::services::bob_auth::protected_sso_verified(){return Err(AppError::BobAuthFailed(crate::services::bob_auth::protected_sso_message()));}
+                if let Some(home)=dirs::home_dir(){sandbox.share_ibm_native_auth(&home,true)?;}
+            }
+            let mut command = sandbox.command(&path);
+            if let Some(key) = api_key.as_deref() {
+                command.env("BOB_API_KEY", key).env("BOBSHELL_API_KEY", key);
+            }
+            command.env("BOB_SANDBOX", "false").arg("run");
+            if self
+                .get_help_output(&path)
+                .is_some_and(|h| h.contains("--command-security"))
+            {
+                command.arg("--command-security");
+            }
+            command
+                .args([
+                    "--format",
+                    "stream-json",
+                    "--mode=ask",
+                    "--max-turns",
+                    "1",
+                    "--max-cost",
+                    "0.3",
+                    "--disable-mcp",
+                    "--disable-subagents",
+                    "--disable-tool-groups=read,edit,execute,browser,mcp,skill,todo,subagent,mode",
+                    "--accept-license",
+                    "--trust",
+                    "--workspace",
+                ])
+                .arg(workspace.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            isolate_bob_process_group(&mut command);
+            let child = command.spawn()?;
+            drop(command);
+            drop(api_key);
+            let id = format!("review_{request_id}");
+            let (cancel, rx) = oneshot::channel();
+            let mut sessions = self.sessions.lock().unwrap();
+            if sessions.contains_key(&id) {
+                return Err(AppError::ValidationFailed(
+                    "Cette revue est déjà en cours.".into(),
+                ));
+            }
+            sessions.insert(
+                id.clone(),
+                BobSession {
+                    id: id.clone(),
+                    conversation_id: format!("review:{request_id}"),
+                    mode: "ask".into(),
+                    cancel_tx: Some(cancel),
+                    stdin_tx: None,
+                    acp_tx: None,
+                    uses_acp: false,
+                    task_id: None,
+                    run_id: None,
+                },
+            );
+            // Keep the private HOME and temporary review workspace alive with the child.
+            ((child, sandbox, workspace), rx, Guard { service: self, id })
+        };
+        let (mut child, _sandbox, _workspace) = child;
+        let output: std::process::Output = tokio::select! {
+            _=&mut cancel_rx=>return Err(AppError::BobExecutionFailed("Revue interrompue.".into())),
+            output=timeout(Duration::from_secs(90),async {
+                if let Some(mut input)=child.stdin.take(){input.write_all(prompt.as_bytes()).await?;input.shutdown().await?;}
+                child.wait_with_output().await
+            })=>output.map_err(|_|AppError::BobExecutionFailed("La revue a dépassé le délai de 90 secondes.".into()))??,
+        };
+        drop(guard);
+        if !output.status.success() {
+            return Err(AppError::BobExecutionFailed(
+                "Bob n’a pas pu terminer la revue. Vérifiez sa connexion et sa version.".into(),
+            ));
+        }
+        let response = crate::services::code_review::parse_stream_response(
+            &String::from_utf8_lossy(&output.stdout),
+        )?;
+        Ok(Self::redact_secrets(&response))
+    }
+
+    pub fn discard_restored_conversation(&self, cid: &str, db: &crate::db::Database) {
+        let ids = crate::services::task::TaskService::new()
+            .list_for_conversation(db, cid)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.id)
+            .collect::<HashSet<_>>();
+        self.pending_launches
+            .lock()
+            .unwrap()
+            .retain(|_, launch| launch.conversation_id != cid);
+        self.permission_resume_templates
+            .lock()
+            .unwrap()
+            .retain(|_, launch| launch.conversation_id != cid);
+        self.pending_permission_grants
+            .lock()
+            .unwrap()
+            .retain(|id, _| !ids.contains(id));
+        self.task_approvals
+            .lock()
+            .unwrap()
+            .retain(|id, _| !ids.contains(id));
+    }
     /// Cancel a running session
     pub fn cancel_session(&self, session_id: &str) -> AppResult<()> {
         let mut sessions = self.sessions.lock().unwrap();
@@ -3709,7 +5227,9 @@ impl BobService {
                 let _ = tx.send(());
                 info!("Cancel signal sent to session {}", session_id);
             }
-            sessions.remove(session_id);
+            // ACP must persist its isolated history and release the project
+            // lease before the UI can start a resumed turn.
+            if !session.uses_acp { sessions.remove(session_id); }
         }
         Ok(())
     }
@@ -3776,6 +5296,62 @@ fn strip_ansi(text: &str) -> String {
     result
 }
 
+#[derive(Clone, Debug)]
+pub struct TitleGenerationRuntime {
+    pub provider: String,
+    pub ica_api_url: String,
+    pub ica_model: String,
+    pub ica_effort: String,
+}
+
+impl TitleGenerationRuntime {
+    pub fn from_settings(settings: &crate::models::settings::AppSettings) -> Self {
+        Self {
+            provider: if crate::services::ica::is_ica_provider(&settings.agent_provider) {
+                "ica".into()
+            } else {
+                "bob".into()
+            },
+            ica_api_url: settings.ica_api_url.clone(),
+            ica_model: settings.ica_default_model.clone(),
+            ica_effort: settings.ica_reasoning_effort.clone(),
+        }
+    }
+
+    pub fn uses_ica(&self) -> bool {
+        crate::services::ica::is_ica_provider(&self.provider)
+    }
+}
+
+const TITLE_SYSTEM_PROMPT: &str = "Tu génères uniquement un titre de conversation. 3 à 7 mots, même langue que la demande, 60 caractères max, aucun guillemet, aucun préfixe, aucune explication, aucun point final.";
+
+async fn generate_ica_conversation_title(
+    first_prompt: &str,
+    runtime: &TitleGenerationRuntime,
+) -> AppResult<String> {
+    let model = runtime.ica_model.trim();
+    if model.is_empty() {
+        return Err(AppError::BobExecutionFailed(
+            "Aucun modèle ICA sélectionné pour le titre.".into(),
+        ));
+    }
+    let credentials = crate::services::ica::resolve_credentials(&runtime.ica_api_url)?;
+    // Titles always go through the ICA HTTP gateway with the composer/session
+    // model — never Bob Shell / bob_inference. No reasoning_effort: Gemini
+    // thinking models otherwise exhaust a tiny max_tokens budget with empty content.
+    let raw = crate::services::ica::complete_text(
+        &credentials,
+        model,
+        TITLE_SYSTEM_PROMPT,
+        &title_generation_prompt(first_prompt),
+        256,
+    )
+    .await?;
+    normalize_generated_title(&raw).ok_or_else(|| {
+        AppError::BobExecutionFailed("ICA a retourné un titre vide ou invalide.".into())
+    })
+}
+
 fn title_generation_prompt(first_prompt: &str) -> String {
     let bounded: String = first_prompt.chars().take(4_000).collect();
     format!(
@@ -3801,9 +5377,126 @@ fn normalize_generated_title(raw: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
+/// Local fallback when the silent LLM title call fails (rate limit, empty
+/// Gemini thinking output, Bob offline, etc.). Prefer a short readable slice
+/// of the first user prompt over leaving "Nouvelle conversation".
+pub fn fallback_title_from_prompt(first_prompt: &str) -> String {
+    let cleaned = first_prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(first_prompt)
+        .trim();
+    let without_mentions = cleaned
+        .replace("@plugin:", "")
+        .replace("@skill:", "")
+        .replace("@mcp:", "")
+        .replace("@api:", "")
+        .replace("@db:", "")
+        .replace("@integration:", "");
+    let words: Vec<&str> = without_mentions
+        .split_whitespace()
+        .filter(|word| !word.is_empty())
+        .take(8)
+        .collect();
+    let joined = if words.is_empty() {
+        "Conversation".to_string()
+    } else {
+        words.join(" ")
+    };
+    let shortened: String = joined.chars().take(60).collect();
+    let title = shortened
+        .trim()
+        .trim_end_matches(['.', '!', '?', ':', ';'])
+        .trim();
+    if title.is_empty() {
+        "Conversation".into()
+    } else {
+        title.to_string()
+    }
+}
+
+#[cfg(test)]
+mod mode_contract_tests {
+    use super::{mode_allows_execution, BobSessionDoneEvent};
+
+    #[test]
+    fn completion_event_retains_the_executed_mode_and_accepts_legacy_payloads() {
+        let mut payload = serde_json::json!({
+            "sessionId": "session", "conversationId": "conversation",
+            "success": true, "fullOutput": "Proposed plan", "mode": "plan"
+        });
+        let event: BobSessionDoneEvent = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(event.mode.as_deref(), Some("plan"));
+        assert_eq!(serde_json::to_value(event).unwrap()["mode"], "plan");
+        payload.as_object_mut().unwrap().remove("mode");
+        let legacy: BobSessionDoneEvent = serde_json::from_value(payload).unwrap();
+        assert!(legacy.mode.is_none());
+    }
+
+    #[test]
+    fn restricted_mode_aliases_never_enable_execution_hooks_or_delivery_repairs() {
+        for mode in ["ask", "quick_chat", "plan", "planning", " Plan ", "ASK"] {
+            assert!(!mode_allows_execution(mode), "{mode}");
+        }
+        for mode in ["agent", "orchestrator", "code"] {
+            assert!(mode_allows_execution(mode), "{mode}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod conversation_title_tests {
-    use super::{normalize_generated_title, title_generation_prompt};
+    use super::{
+        fallback_title_from_prompt, normalize_generated_title, title_generation_prompt,
+        TitleGenerationRuntime,
+    };
+
+    #[test]
+    fn ica_runtime_does_not_use_bob_title_path() {
+        let ica = TitleGenerationRuntime {
+            provider: "ICA".into(),
+            ica_api_url: "https://api.nextgen-beta.ica.ibm.com/ica/v1".into(),
+            ica_model: "claude-sonnet-4-5".into(),
+            ica_effort: "high".into(),
+        };
+        assert!(ica.uses_ica());
+        assert_eq!(ica.ica_model, "claude-sonnet-4-5");
+        assert!(!TitleGenerationRuntime {
+            provider: "bob".into(),
+            ica_api_url: String::new(),
+            ica_model: String::new(),
+            ica_effort: "medium".into(),
+        }
+        .uses_ica());
+    }
+
+    #[test]
+    fn from_settings_keeps_session_ica_model() {
+        let settings = crate::models::settings::AppSettings {
+            agent_provider: "ica".into(),
+            ica_api_url: "https://api.nextgen-beta.ica.ibm.com/ica/v1".into(),
+            ica_default_model: "gpt-4o".into(),
+            ica_reasoning_effort: "medium".into(),
+            ..Default::default()
+        };
+        let runtime = TitleGenerationRuntime::from_settings(&settings);
+        assert!(runtime.uses_ica());
+        assert_eq!(runtime.ica_model, "gpt-4o");
+    }
+
+    #[test]
+    fn fallback_title_uses_first_prompt_words() {
+        let title = fallback_title_from_prompt(
+            "Utilise @plugin:builtin-chrome-control pour ouvrir Chrome et lire IBM.com",
+        );
+        assert!(title.starts_with("Utilise builtin-chrome-control"));
+        assert!(!title.contains("@plugin:"));
+        assert!(title.chars().count() <= 60);
+        assert_eq!(fallback_title_from_prompt("   \n"), "Conversation");
+        let long = "mot ".repeat(40);
+        assert!(fallback_title_from_prompt(&long).chars().count() <= 60);
+    }
 
     #[test]
     fn normalizes_bob_title_without_exposing_extra_output() {
@@ -3834,16 +5527,17 @@ mod sandbox_platform_link_tests {
     fn writes_outside_workspace_approval_into_sandbox_home_settings() {
         let sandbox = tempfile::tempdir().unwrap();
         write_sandbox_outside_workspace_approval(sandbox.path()).unwrap();
-        let path = sandbox
-            .path()
-            .join(".bob/settings/settings.json");
+        let path = sandbox.path().join(".bob/settings/settings.json");
         let written: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["approval"]["outsideWorkspaceAllowed"], true);
 
         // Merge preserves existing keys.
-        std::fs::write(&path, r#"{"licenseConsent":true,"approval":{"allowed_permissions":["read"]}}"#)
-            .unwrap();
+        std::fs::write(
+            &path,
+            r#"{"licenseConsent":true,"approval":{"allowed_permissions":["read"]}}"#,
+        )
+        .unwrap();
         write_sandbox_outside_workspace_approval(sandbox.path()).unwrap();
         let merged: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -3880,12 +5574,10 @@ mod sandbox_platform_link_tests {
         }
         let runtimes = sandbox.path().join(".bob/runtimes");
         if home.join(".bob/runtimes").is_dir() {
-            assert!(
-                runtimes
-                    .symlink_metadata()
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(false)
-            );
+            assert!(runtimes
+                .symlink_metadata()
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false));
         }
     }
 
@@ -3908,6 +5600,9 @@ fn publish_live_session_cost<R: tauri::Runtime>(
 ) {
     use tauri::{Emitter, Manager};
 
+    if payload.pointer("/_bobWork/source").and_then(serde_json::Value::as_str)==Some("acp"){
+        return;
+    }
     let Some(cost) = crate::services::bob_usage::extract_session_cost(payload) else {
         return;
     };
@@ -3972,7 +5667,39 @@ struct ProtocolEvent {
     payload: serde_json::Value,
 }
 
-async fn run_plugin_hooks<R: tauri::Runtime>(
+async fn run_bob_lifecycle_hooks<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>, hooks: &[PreparedPluginHook], event: &str,
+    sid: &str, cid: &str, task: Option<&str>, run: Option<&str>, resumed: bool,
+) -> Result<(), String> {
+    use tauri::Manager;
+    let event = match event {
+        "before_task" => if resumed { "session_resume" } else { "session_start" },
+        "after_task" => "session_end",
+        "task_cancelled" => "session_cancelled",
+        "task_error" => "session_error",
+        other => other,
+    };
+    let opening = matches!(event, "session_start" | "session_resume");
+    let selected = crate::services::bob_session::boundary_hooks(hooks, event);
+    let db = app.state::<crate::db::Database>();
+    let mut first_error = None;
+    for hook in selected {
+        let Some(mut attempt) = crate::services::bob_session::HookAttempt::claim(
+            &db, run.unwrap_or(sid), event, &hook,
+        ).map_err(|e| e.to_string())? else { continue; };
+        let result = run_plugin_hooks_with_lifecycle(
+            app, std::slice::from_ref(&hook), &hook.event, sid, cid, task, run, Some(event),
+        ).await;
+        attempt.finish(matches!(result, Ok(true)));
+        if let Err(error) = result {
+            if opening { return Err(error); }
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+pub(crate) async fn run_plugin_hooks<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     hooks: &[PreparedPluginHook],
     event: &str,
@@ -3981,9 +5708,24 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
     task_id: Option<&str>,
     run_id: Option<&str>,
 ) -> Result<(), String> {
+    run_plugin_hooks_with_lifecycle(app_handle,hooks,event,session_id,conversation_id,task_id,run_id,None).await.map(|_|())
+}
+
+async fn run_plugin_hooks_with_lifecycle<R: tauri::Runtime>(
+    app_handle: &tauri::AppHandle<R>,
+    hooks: &[PreparedPluginHook],
+    event: &str,
+    session_id: &str,
+    conversation_id: &str,
+    task_id: Option<&str>,
+    run_id: Option<&str>,
+    lifecycle: Option<&str>,
+) -> Result<bool, String> {
     use tauri::{Emitter, Manager};
 
+    let mut all_success=true;
     for hook in hooks.iter().filter(|hook| hook.event == event) {
+        let hook_started=std::time::Instant::now();
         let started = BobActivityEvent {
             session_id: session_id.to_string(),
             conversation_id: conversation_id.to_string(),
@@ -4050,7 +5792,6 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
         }
         args.extend(hook.args.clone());
         runtime_environment.extend([
-            ("BOB_WORK_EVENT".into(), event.into()),
             ("BOB_WORK_SESSION_ID".into(), session_id.into()),
             ("BOB_WORK_CONVERSATION_ID".into(), conversation_id.into()),
             (
@@ -4058,6 +5799,7 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
                 task_id.unwrap_or_default().into(),
             ),
         ]);
+        runtime_environment.extend(crate::services::bob_session::hook_event_environment(event,lifecycle));
         let result = manager
             .execute_controlled(
                 &hook.manifest,
@@ -4088,6 +5830,8 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
             )),
             Err(error) => Some(error.to_string()),
         };
+        all_success &= error.is_none();
+        let error=error.map(|e|BobService::redact_secrets(&e));
         let activity = BobActivityEvent {
             session_id: session_id.to_string(),
             conversation_id: conversation_id.to_string(),
@@ -4104,7 +5848,7 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
             }),
             content: error.clone(),
             tool_name: Some(hook.id.clone()),
-            payload: serde_json::json!({ "hookId": hook.id, "event": event }),
+            payload: serde_json::json!({ "hookId": hook.id, "event": event,"owner":"bobwork","harnessDurationMs":hook_started.elapsed().as_millis() as u64 }),
         };
         let _ = app_handle.emit("bob-activity", &activity);
         record_task_activity(app_handle, task_id, run_id, &activity);
@@ -4115,7 +5859,7 @@ async fn run_plugin_hooks<R: tauri::Runtime>(
             ));
         }
     }
-    Ok(())
+    Ok(all_success)
 }
 
 #[derive(Debug)]
@@ -4269,6 +6013,13 @@ fn interpret_shell_2_event(value: &serde_json::Value) -> Option<ProtocolEvent> {
     let event_type = object.get("type")?.as_str()?;
     let payload = value.clone();
     match event_type {
+        "acp_session" => Some(ProtocolEvent { text_delta:None,event_type:if object.get("resumed").and_then(|v|v.as_bool())==Some(true){"session_resumed".into()}else{"session_started".into()},title:Some("ACP session".into()),content:None,tool_name:None,payload }),
+        "acp_activity" => Some(ProtocolEvent {
+            text_delta:None,event_type:object.get("eventType").and_then(|v|v.as_str()).unwrap_or("transport_notice").into(),
+            title:object.get("title").and_then(|v|v.as_str()).map(str::to_string),
+            content:object.get("content").and_then(|v|v.as_str()).map(str::to_string),tool_name:None,
+            payload:object.get("payload").cloned().unwrap_or(serde_json::Value::Null),
+        }),
         "message" if object.get("role").and_then(|value| value.as_str()) == Some("assistant") => {
             let content = object
                 .get("content")
@@ -4481,7 +6232,11 @@ fn tool_activity_title(name: &str, parameters: &serde_json::Value, phase: &str) 
     }
     if matches!(
         short,
-        "chrome_read_front_tab" | "chrome_open_url" | "chrome_navigate" | "chrome_list_tabs"
+        "chrome_capture_page"
+            | "chrome_read_front_tab"
+            | "chrome_open_url"
+            | "chrome_navigate"
+            | "chrome_list_tabs"
     ) {
         let url =
             find_json_string(parameters, &["url", "requested_url", "href"]).unwrap_or_default();
@@ -4618,6 +6373,63 @@ fn find_json_string(value: &serde_json::Value, keys: &[&str]) -> Option<String> 
     }
 }
 
+fn normalize_agent_name(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn bob_protocol_has_done(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            let terminal = map
+                .get("type")
+                .or_else(|| map.get("event"))
+                .and_then(serde_json::Value::as_str)
+                .map(|value| value.to_ascii_lowercase().replace('-', "_"))
+                .is_some_and(|value| {
+                    matches!(
+                        value.as_str(),
+                        "done" | "result" | "run_finished" | "session_completed"
+                    )
+                });
+            terminal || map.values().any(bob_protocol_has_done)
+        }
+        serde_json::Value::Array(values) => values.iter().any(bob_protocol_has_done),
+        _ => false,
+    }
+}
+
+fn started_pack_agent_ids(
+    event: &ProtocolEvent,
+    agents: &[PackAgentRuntimeDefinition],
+) -> Vec<String> {
+    let is_spawn_start = event.event_type == "subagent_started"
+        || (event.event_type == "tool_started"
+            && event
+                .tool_name
+                .as_deref()
+                .is_some_and(|name| tool_short_name(name) == "spawn_subagent"));
+    if !is_spawn_start {
+        return Vec::new();
+    }
+    let serialized = serde_json::to_string(&event.payload)
+        .unwrap_or_default()
+        .to_lowercase();
+    agents
+        .iter()
+        .filter(|agent| {
+            let name = normalize_agent_name(&agent.name);
+            let id = agent.id.to_lowercase();
+            serialized.contains(&name)
+                && (event.event_type == "subagent_started" || serialized.contains(&id))
+        })
+        .map(|agent| agent.id.clone())
+        .collect()
+}
+
 fn compact_json(value: &serde_json::Value) -> String {
     let text = match value {
         serde_json::Value::String(text) => text.clone(),
@@ -4666,26 +6478,6 @@ fn collect_sources(value: &serde_json::Value) -> Vec<String> {
     result.sort();
     result.dedup();
     result
-}
-
-fn collect_existing_paths(value: &serde_json::Value) -> Vec<String> {
-    fn walk(value: &serde_json::Value, output: &mut Vec<String>) {
-        match value {
-            serde_json::Value::String(text) => {
-                for path in collect_deliverable_file_paths(text) {
-                    output.push(path);
-                }
-            }
-            serde_json::Value::Object(map) => map.values().for_each(|value| walk(value, output)),
-            serde_json::Value::Array(values) => values.iter().for_each(|value| walk(value, output)),
-            _ => {}
-        }
-    }
-    let mut output = vec![];
-    walk(value, &mut output);
-    output.sort();
-    output.dedup();
-    output
 }
 
 /// Absolute (or ~/…) deliverable paths mentioned in Bob text / tool payloads.
@@ -4978,6 +6770,27 @@ mod session_secret_tests {
     }
 }
 
+fn emit_protection_block<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>, session_id: &str, conversation_id: &str,
+    task_id: Option<&str>, run_id: Option<&str>,
+    mut block: crate::services::bob_protections::ProtectionBlock,
+    seen: &mut HashSet<String>,
+) {
+    use tauri::Emitter;
+    block.reason = BobService::redact_secrets(&block.reason);
+    block.command = block.command.map(|command|BobService::redact_secrets(&command));
+    let key = format!("{}:{}:{}",block.kind,block.command.as_deref().unwrap_or(""),block.reason);
+    if !seen.insert(key) { return; }
+    let activity = BobActivityEvent {
+        session_id: session_id.into(), conversation_id: conversation_id.into(), task_id: task_id.map(str::to_owned),
+        event_type: "protection_error".into(), title: Some("Command blocked".into()),
+        content: Some(block.reason.clone()), tool_name: Some("execute_command".into()),
+        payload: serde_json::json!({"protection":block,"command":block.command}),
+    };
+    let _ = app.emit("bob-activity",&activity);
+    record_task_activity(app,task_id,run_id,&activity);
+}
+
 fn record_task_activity<R: tauri::Runtime>(
     app_handle: &tauri::AppHandle<R>,
     task_id: Option<&str>,
@@ -5037,39 +6850,6 @@ fn record_task_source<R: tauri::Runtime>(
         None,
         None,
         &serde_json::json!({ "capturedBy": "bob-shell" }),
-    );
-}
-
-fn record_task_file<R: tauri::Runtime>(
-    app_handle: &tauri::AppHandle<R>,
-    task_id: Option<&str>,
-    run_id: Option<&str>,
-    path: &str,
-) {
-    use tauri::Manager;
-    let Some(task_id) = task_id else {
-        return;
-    };
-    let file = Path::new(path);
-    let metadata = file.metadata().ok();
-    let db = app_handle.state::<crate::db::Database>();
-    let _ = crate::services::task::TaskService::new().add_io(
-        &db,
-        task_id,
-        run_id,
-        "output",
-        if file.is_dir() { "directory" } else { "file" },
-        file.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or(path),
-        Some(path),
-        None,
-        metadata
-            .as_ref()
-            .filter(|value| value.is_file())
-            .map(|value| value.len() as i64),
-        None,
-        &serde_json::json!({ "capturedBy": "bob-shell-tool-output" }),
     );
 }
 
@@ -5139,11 +6919,16 @@ fn is_executable(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn output_with_timeout(
+pub(crate) fn output_with_timeout(
     command: &mut std::process::Command,
     limit: Duration,
 ) -> Option<std::process::Output> {
     use std::io::Read;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     command.stdin(Stdio::null());
     command.stdout(Stdio::piped());
     command.stderr(Stdio::piped());
@@ -5166,6 +6951,8 @@ fn output_with_timeout(
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(25)),
             _ => {
+                #[cfg(target_os = "macos")]
+                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stdout_handle.join();
@@ -5174,6 +6961,10 @@ fn output_with_timeout(
             }
         }
     };
+    // Version/help probes and package installers must not leave children
+    // holding their output pipes open after the root process exits.
+    #[cfg(target_os = "macos")]
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
     Some(std::process::Output {
         status,
         stdout: stdout_handle.join().unwrap_or_default(),
@@ -5185,6 +6976,14 @@ fn output_with_timeout(
 fn is_executable(path: &Path) -> bool {
     path.is_file()
 }
+
+#[cfg(test)]
+#[path = "bob_session_live_tests.rs"]
+mod p5_live_tests;
+
+#[cfg(test)]
+#[path = "bob_p3_live_tests.rs"]
+mod p3_live_tests;
 
 #[cfg(test)]
 mod tests {
@@ -5215,6 +7014,26 @@ mod tests {
     }
 
     #[test]
+    fn bob_stream_requires_explicit_terminal_event() {
+        assert!(bob_protocol_has_done(&json!({
+            "type": "result",
+            "status": "success"
+        })));
+        assert!(bob_protocol_has_done(&json!({
+            "envelope": { "event": "run-finished" }
+        })));
+        assert!(!bob_protocol_has_done(&json!({
+            "type": "message-finish",
+            "content": "looks complete"
+        })));
+        assert!(!bob_protocol_has_done(&json!({
+            "type": "message",
+            "role": "assistant",
+            "content": "done"
+        })));
+    }
+
+    #[test]
     fn shell2_subagent_events_use_english_titles() {
         let started = interpret_shell_2_event(&json!({
             "type": "subagent-started",
@@ -5237,6 +7056,35 @@ mod tests {
         assert_eq!(finished.event_type, "tool_finished");
         assert_eq!(finished.title.as_deref(), Some("Subagent finished"));
         assert_eq!(finished.tool_name.as_deref(), Some("spawn_subagent"));
+    }
+
+    #[test]
+    fn pack_agent_spawn_detection_preserves_member_name() {
+        let agents = vec![PackAgentRuntimeDefinition {
+            id: "ecc/security-reviewer".into(),
+            name: "Security Reviewer".into(),
+            description: "Security specialist".into(),
+            instructions: "Review the implementation.".into(),
+            capabilities: vec!["read".into()],
+            ..Default::default()
+        }];
+        let event = interpret_shell_2_event(&json!({
+            "type": "tool_use",
+            "tool_name": "spawn_subagent",
+            "parameters": {
+                "name": "explore",
+                "description": "**Security Reviewer**\nPACK_AGENT_ID=ecc/security-reviewer\nReview the implementation"
+            }
+        }))
+        .expect("spawn event");
+        assert_eq!(
+            started_pack_agent_ids(&event, &agents),
+            vec!["ecc/security-reviewer"]
+        );
+        assert_eq!(
+            normalize_agent_name("  Security   Reviewer "),
+            "security reviewer"
+        );
     }
 
     #[test]
@@ -5273,10 +7121,15 @@ mod tests {
             "started",
         );
         assert_eq!(chrome, "Chrome preview: https://example.com");
+        let authenticated = tool_activity_title("chrome_capture_page", &json!({}), "started");
+        assert_eq!(authenticated, "Chrome preview: active tab");
     }
 
     #[test]
     fn visible_chrome_requires_an_explicit_open_or_control_request() {
+        assert!(explicitly_requests_visible_chrome("Liste les onglets Chrome ouverts sur ce Mac"));
+        assert!(explicitly_requests_visible_chrome("Read the existing Chrome tabs"));
+        assert!(!explicitly_requests_visible_chrome("Lis la documentation des API Chrome sur le web"));
         assert!(!explicitly_requests_visible_chrome(
             "Compare trois API météo gratuites et consulte leurs documentations officielles"
         ));
@@ -5299,7 +7152,9 @@ mod tests {
         assert!(explicitly_requests_map_tools(
             "@plugin:builtin-map-tools calcule un itinéraire à pied"
         ));
-        assert!(explicitly_requests_map_tools("utilise $map-tools pour le Louvre"));
+        assert!(explicitly_requests_map_tools(
+            "utilise $map-tools pour le Louvre"
+        ));
         assert!(!explicitly_requests_map_tools(
             "quelle est la distance à vol d'oiseau sans plugin"
         ));
@@ -5400,11 +7255,9 @@ mod tests {
     }
 
     #[test]
-    fn office_turns_hide_helper_python_scripts() {
-        let mut deliverables = vec![
-            "/tmp/pitch.pptx".into(),
-            "/tmp/create_pitch.py".into(),
-        ];
+    fn publishes_only_files_named_in_final_answer() {
+        let mut deliverables: Vec<String> =
+            vec!["/tmp/pitch.pptx".into(), "/tmp/create_pitch.py".into()];
         let mut changes = vec![
             FileChange {
                 path: "/tmp/pitch.pptx".into(),
@@ -5415,10 +7268,275 @@ mod tests {
                 change_type: "created".into(),
             },
         ];
-        suppress_office_helper_python(&mut deliverables, &mut changes);
+        retain_intentional_deliverables(
+            &mut deliverables,
+            &mut changes,
+            "Livrable final : /tmp/pitch.pptx",
+        );
         assert_eq!(deliverables, vec!["/tmp/pitch.pptx".to_string()]);
         assert_eq!(changes.len(), 1);
         assert!(changes[0].path.ends_with("pitch.pptx"));
+    }
+
+    #[test]
+    fn publication_filter_is_independent_of_file_format() {
+        let mut deliverables: Vec<String> = vec![
+            "/tmp/presentation_v2.pptx".into(),
+            "/tmp/test_bg.pptx".into(),
+            "/tmp/accueil.png".into(),
+            "/tmp/modify_ppt.py".into(),
+        ];
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+
+        retain_intentional_deliverables(
+            &mut deliverables,
+            &mut changes,
+            "Présentation prête : /tmp/presentation_v2.pptx",
+        );
+
+        assert_eq!(deliverables, vec!["/tmp/presentation_v2.pptx".to_string()]);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].path.ends_with("presentation_v2.pptx"));
+    }
+
+    #[test]
+    fn publishes_a_python_script_when_it_is_the_named_deliverable() {
+        let mut deliverables: Vec<String> =
+            vec!["/tmp/generate_report.py".into(), "/tmp/scratch.py".into()];
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+
+        retain_intentional_deliverables(
+            &mut deliverables,
+            &mut changes,
+            "Livrable final : `/tmp/generate_report.py`",
+        );
+
+        assert_eq!(deliverables, vec!["/tmp/generate_report.py".to_string()]);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].path.ends_with("generate_report.py"));
+    }
+
+    #[test]
+    fn publishes_no_created_files_when_final_answer_names_none() {
+        let mut deliverables: Vec<String> = vec!["/tmp/output.pdf".into(), "/tmp/build.py".into()];
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+
+        retain_intentional_deliverables(&mut deliverables, &mut changes, "Tâche terminée.");
+
+        assert!(deliverables.is_empty());
+        assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn malformed_model_paths_fall_back_to_verified_artifacts_and_skip_helpers() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let html = root.path().join("revenus_trimestriels.html");
+        let png = root.path().join("revenus_trimestriels.png");
+        let pptx = root.path().join("revenus_trimestriels.pptx");
+        let helper = root.path().join("build_slides.py");
+        for path in [&html, &png, &pptx, &helper] {
+            std::fs::write(path, b"verified").unwrap();
+        }
+        let mut deliverables = [&html, &png, &pptx, &helper]
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+
+        let parsed = supervise_delivery_publication(
+            &mut deliverables,
+            &mut changes,
+            "Livrables : [aperçu](/Users/demo/re_trimesiels.html) et diapositives.ppt)",
+            Some(root.path()),
+            Some("task-malformed"),
+        );
+
+        assert!(parsed.is_none());
+        assert_eq!(deliverables.len(), 3);
+        assert_eq!(changes.len(), 3);
+        assert!(deliverables.iter().any(|path| path.ends_with(".pptx")));
+        assert!(!deliverables.iter().any(|path| path.ends_with(".py")));
+
+        let output = append_verified_deliverable_links(
+            "Livrables : [aperçu](/Users/demo/re_trimesiels.html)",
+            &deliverables,
+        );
+        assert!(!output.contains("/Users/demo/re_trimesiels.html"));
+        assert!(output.contains("Livrables : aperçu"));
+        assert!(output.contains(&html.to_string_lossy().into_owned()));
+        assert!(output.contains("revenus_trimestriels.pptx"));
+    }
+
+    #[test]
+    fn deliverable_name_must_not_be_a_substring_of_another_filename() {
+        let mut deliverables: Vec<String> =
+            vec!["/tmp/report.md".into(), "/tmp/draft_report.md".into()];
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+
+        retain_intentional_deliverables(
+            &mut deliverables,
+            &mut changes,
+            "Livrable : /tmp/draft_report.md",
+        );
+
+        assert_eq!(deliverables, vec!["/tmp/draft_report.md".to_string()]);
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].path.ends_with("draft_report.md"));
+    }
+
+    #[test]
+    fn structured_manifest_moves_undeclared_created_files_to_support() {
+        let root = std::env::temp_dir().join(format!("bob-delivery-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let final_file = root.join("architecture.md");
+        let helper_file = root.join("render_diagram.py");
+        std::fs::write(&final_file, "# Architecture").unwrap();
+        std::fs::write(&helper_file, "print('helper')").unwrap();
+        let mut deliverables = vec![
+            final_file.to_string_lossy().into_owned(),
+            helper_file.to_string_lossy().into_owned(),
+        ];
+        let mut changes = deliverables
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                change_type: "created".into(),
+            })
+            .collect::<Vec<_>>();
+        let output = format!(
+            "Terminé.\n<bob-result>{{\"deliverables\":[{{\"path\":\"{}\"}}],\"verification\":{{\"status\":\"passed\"}}}}</bob-result>",
+            final_file.display()
+        );
+
+        let result = supervise_delivery_publication(
+            &mut deliverables,
+            &mut changes,
+            &output,
+            Some(&root),
+            Some("task-123"),
+        )
+        .expect("structured result");
+
+        assert_eq!(result.deliverables.len(), 1);
+        assert_eq!(
+            deliverables,
+            vec![final_file
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()]
+        );
+        assert_eq!(changes.len(), 1);
+        assert!(final_file.is_file());
+        assert!(!helper_file.exists());
+        assert!(root
+            .join(".bob-work/support/task-123/render_diagram.py")
+            .is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn malformed_structured_manifest_is_rejected_when_required() {
+        let issues = structured_delivery_issues(
+            "Terminé sans manifeste.",
+            Some(std::env::temp_dir().as_path()),
+            true,
+        );
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].contains("<bob-result>"));
+    }
+
+    #[test]
+    fn machine_payloads_are_hidden_from_the_human_reply() {
+        let output = r#"Résumé utilisateur.
+
+```json
+{"schemaVersion":1,"kind":"bob-map","markers":[]}
+```
+
+<bob-result>{"deliverables":[],"verification":{"status":"passed"}}</bob-result>"#;
+        let cleaned = strip_machine_payloads_for_display(output);
+        assert_eq!(cleaned, "Résumé utilisateur.");
+    }
+
+    #[test]
+    fn truncated_machine_payload_is_hidden_from_the_human_reply() {
+        let output = "Test réussi.\n\n<bob-result>{\"deliverables\":[],\"verification\":{\"status\":\"passed\"}}</";
+        assert_eq!(strip_machine_payloads_for_display(output), "Test réussi.");
+    }
+
+    #[test]
+    fn malformed_short_machine_payload_is_hidden_from_the_human_reply() {
+        let output = "Résumé utile.\n\n<b-result>{\"deliverables\":[],\"verification\":{\"status\":\"passed\"}}</";
+        assert_eq!(strip_machine_payloads_for_display(output), "Résumé utile.");
+    }
+
+    #[test]
+    fn ordinary_json_code_blocks_remain_visible() {
+        let output = "Exemple :\n```json\n{\"enabled\":true}\n```";
+        assert_eq!(strip_machine_payloads_for_display(output), output);
+    }
+
+    #[test]
+    fn native_file_card_replaces_a_duplicate_link_only_reply() {
+        let path = "/tmp/ecc_delivery_test.md".to_string();
+        let output = "[ecc_delivery_test.md](</tmp/ecc_delivery_test.md>)";
+        assert!(strip_redundant_deliverable_links(output, &[path]).is_empty());
+        assert_eq!(
+            strip_redundant_deliverable_links(
+                "Architecture prête.\n\n[ecc_delivery_test.md](</tmp/ecc_delivery_test.md>)",
+                &["/tmp/ecc_delivery_test.md".into()]
+            ),
+            "Architecture prête.\n\n[ecc_delivery_test.md](</tmp/ecc_delivery_test.md>)"
+        );
+    }
+
+    #[test]
+    fn declared_delivery_recovers_markdown_link_with_a_spaced_workspace() {
+        let root = std::env::temp_dir().join(format!(
+            "bob delivery workspace {}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let expected = root.join("architecture-diagram.html");
+        std::fs::write(&expected, "<html><body>diagram</body></html>").unwrap();
+
+        let malformed = r#"[architecture-diagram.html]\(/Users/example/Library/Application/architecture-diagram.html\)"#;
+        assert_eq!(
+            resolve_declared_deliverable(malformed, Some(&root)),
+            expected.canonicalize().ok()
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -5440,21 +7558,21 @@ mod tests {
 
     #[test]
     fn workspace_diff_ignores_ephemeral_internal_paths() {
-        let root = std::env::temp_dir().join(format!("bob-file-ephemeral-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join(".bob-work").join("attachments").join("run-1"))
-            .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("bob-file-ephemeral-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".bob-work").join("attachments").join("run-1")).unwrap();
         std::fs::create_dir_all(root.join(".bob")).unwrap();
         std::fs::write(root.join(".bob/settings.json"), r#"{"approval":{}}"#).unwrap();
-        std::fs::write(
-            root.join("bob-work-recording-test.m4a"),
-            b"fake-audio",
-        )
-        .unwrap();
+        std::fs::write(root.join("bob-work-recording-test.m4a"), b"fake-audio").unwrap();
         let before = snapshot_workspace(Some(&root));
         std::fs::write(root.join("deliverable.md"), "# hello").unwrap();
         let changes = workspace_file_changes(Some(&root), &before);
-        assert!(changes.iter().any(|change| change.path.ends_with("deliverable.md")));
-        assert!(!changes.iter().any(|change| change.path.contains(".bob/settings.json")));
+        assert!(changes
+            .iter()
+            .any(|change| change.path.ends_with("deliverable.md")));
+        assert!(!changes
+            .iter()
+            .any(|change| change.path.contains(".bob/settings.json")));
         assert!(!changes
             .iter()
             .any(|change| change.path.contains(".bob-work/attachments")));
@@ -5493,6 +7611,26 @@ mod tests {
             change_type: "deleted".into()
         }));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn workspace_snapshot_ignores_generated_python_environments() {
+        let dir = tempfile::tempdir().unwrap();
+        for ignored in [".venv", "venv", "__pycache__"] {
+            let nested = dir.path().join(ignored);
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::write(nested.join("dependency.py"), "internal").unwrap();
+        }
+        std::fs::write(
+            dir.path().join("deliverable.html"),
+            "<html><body>ok</body></html>",
+        )
+        .unwrap();
+        let snapshot = snapshot_workspace(Some(dir.path()));
+        assert_eq!(snapshot.len(), 1);
+        assert!(snapshot
+            .keys()
+            .all(|path| path.ends_with("deliverable.html")));
     }
 
     #[test]
@@ -5548,8 +7686,7 @@ mod tests {
 
     #[test]
     fn workspace_approval_patch_is_not_reported_as_created_file() {
-        let root =
-            std::env::temp_dir().join(format!("bob-approval-diff-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("bob-approval-diff-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let before = snapshot_workspace(Some(&root));
         let patch = patch_workspace_bob_approval(
@@ -5635,7 +7772,8 @@ mod tests {
 
     #[test]
     fn workspace_approval_patch_writes_and_restores_bob_settings() {
-        let root = std::env::temp_dir().join(format!("bob-approval-patch-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("bob-approval-patch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
 
         let patch = patch_workspace_bob_approval(
@@ -5695,10 +7833,8 @@ mod tests {
 
     #[test]
     fn workspace_approval_patch_allows_outside_workspace_in_sandbox() {
-        let root = std::env::temp_dir().join(format!(
-            "bob-approval-outside-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("bob-approval-outside-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
 
         let patch = patch_workspace_bob_approval(
@@ -5789,5 +7925,49 @@ mod tests {
         assert!(notice.contains("permission is off"));
         assert!(notice.contains("Turn on Edit"));
         assert!(!notice.contains("désactivée"));
+    }
+}
+
+#[cfg(test)]
+mod native_protection_overlay_tests {
+    use super::*;
+    #[test]
+    fn acp_security_budgets_and_mode_grants_restore_the_exact_original_configuration() {
+        let workspace=tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join(".bob")).unwrap();
+        let path=workspace.path().join(".bob/settings.json");
+        let previous=b"{\"session\":{\"maxTurns\":2},\"isCommandSecurityEnabled\":false,\"custom\":42}";
+        std::fs::write(&path,previous).unwrap();
+        let options=BobRunOptions{max_turns:Some(8),max_cost:Some(0.3),task_approval:TaskApprovalConfig{
+            auto_approval_enabled:true,allowed_permissions:vec!["read".into(),"edit".into(),"execute".into(),"mode".into()],
+        },..Default::default()};
+        let mut patch=patch_workspace_bob_approval(workspace.path(),&options.task_approval,true,false).unwrap();
+        patch_acp_session_settings(&mut patch,&options,"plan").unwrap();
+        let active:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(active["isCommandSecurityEnabled"],true);
+        assert_eq!(active["session"]["maxTurns"],8);
+        assert_eq!(active["session"]["maxCost"],0.3);
+        assert_eq!(active["session"]["defaultMode"],"plan");
+        assert_eq!(active["approval"]["allowed_permissions"],serde_json::json!(["read","edit"]));
+        assert_eq!(active["custom"],42);
+        drop(WorkspaceApprovalGuard(patch));
+        assert_eq!(std::fs::read(&path).unwrap(),previous);
+    }
+
+    #[test]
+    fn native_policy_and_approvals_are_restored_together_without_losing_project_settings() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join(".bob")).unwrap();
+        let path = workspace.path().join(".bob/settings.json");
+        let previous = b"{\"custom\":42,\"sandbox\":{\"command\":{\"allowedDomains\":[\"example.com\"]}}}";
+        std::fs::write(&path,previous).unwrap();
+        let options = crate::services::bob_protections::BobProtectionOptions {web_enabled:false,..Default::default()};
+        let native = crate::services::bob_protections::native_settings(workspace.path(),&options,&[]).unwrap();
+        let patch = patch_workspace_bob_approval_with_protections(workspace.path(),&Default::default(),true,false,Some(&native)).unwrap().unwrap();
+        let active: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(active["sandbox"]["command"]["allowedDomains"],serde_json::json!([]));
+        assert_eq!(active["custom"],42);
+        drop(WorkspaceApprovalGuard(Some(patch)));
+        assert_eq!(std::fs::read(&path).unwrap(),previous);
     }
 }

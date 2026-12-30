@@ -79,8 +79,8 @@ describe('Bob Work — modes Bob Shell', () => {
 
   it('propose le mode importé dans le sélecteur du composeur', async () => {
     await clickSidebar('Nouveau chat')
-    await $('button[aria-label*="Mode Bob"]').click()
-    const menu = $('[role="menu"][aria-label="Modes Bob"]')
+    await $('button[aria-label*="Modes IBM Bob"]').click()
+    const menu = $('[role="menu"][aria-label="Modes IBM Bob"]')
     await menu.waitForDisplayed()
     const search = menu.$('input[placeholder="Rechercher un mode…"]')
     if (await search.isExisting()) {
@@ -88,7 +88,7 @@ describe('Bob Work — modes Bob Shell', () => {
     }
     await expect(menu.$('strong=Revue E2E')).toBeDisplayed({ wait: 8_000 })
     await menu.$('strong=Revue E2E').click()
-    await expect($('button[aria-label="Mode Bob : Revue E2E"]')).toBeDisplayed()
+    await expect($('button[aria-label="Modes IBM Bob : Revue E2E"]')).toBeDisplayed()
   })
 
   it('ouvre le chat pour créer un mode avec Bob', async () => {

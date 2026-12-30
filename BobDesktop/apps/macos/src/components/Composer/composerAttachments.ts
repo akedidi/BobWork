@@ -61,6 +61,8 @@ export function getFileTypeLabel(path: string): string {
 export interface ComposerAttachment {
   path: string
   isDirectory: boolean
+  /** Only native recordings are rendered inside the enriched prompt. */
+  source?: 'upload' | 'recording'
 }
 
 export function mergeAttachmentPaths(current: ComposerAttachment[], incoming: ComposerAttachment[]): ComposerAttachment[] {
@@ -164,6 +166,9 @@ export async function collectPasteAttachmentPaths(
 export interface ComposerMentionCatalog {
   pluginIds?: readonly string[]
   skillSlugs?: readonly string[]
+  agentIds?: readonly string[]
+  teamIds?: readonly string[]
+  workflowIds?: readonly string[]
 }
 
 const MENTION_ID_CHARS: Record<ComposerMentionChip['kind'], RegExp> = {
@@ -173,6 +178,9 @@ const MENTION_ID_CHARS: Record<ComposerMentionChip['kind'], RegExp> = {
   api: /[A-Za-z0-9._-]/,
   mcp: /[A-Za-z0-9._-]/,
   db: /[A-Za-z0-9._-]/,
+  agent: /[A-Za-z0-9._/-]/,
+  team: /[A-Za-z0-9._/-]/,
+  workflow: /[A-Za-z0-9._/-]/,
 }
 
 function longestKnownPrefix(rest: string, knownIds: readonly string[]): string | null {
@@ -251,6 +259,13 @@ export type ComposerMentionChip =
   | { kind: 'api'; id: string }
   | { kind: 'mcp'; id: string }
   | { kind: 'db'; id: string }
+  | { kind: 'agent'; id: string }
+  | { kind: 'team'; id: string }
+  | { kind: 'workflow'; id: string }
+
+export type ComposerContentPart =
+  | { type: 'text'; value: string; start: number; end: number }
+  | { type: 'mention'; mention: ComposerMentionChip | { kind: 'audio'; id: string }; token: string; start: number; end: number }
 
 const PLUGIN_MENTION_ALIASES: Record<string, string> = {
   'agentic-senior-cloud-architect': 'agentic-cloud-architect',
@@ -314,15 +329,16 @@ export function normalizeComposerCapabilityMentions(text: string, catalog?: Comp
 export function getActiveComposerMentions(text: string, catalog?: ComposerMentionCatalog): ComposerMentionChip[] {
   const chips: ComposerMentionChip[] = []
   const seen = new Set<string>()
-  const pattern = /@(plugin|skill|integration|api|mcp|db):/g
+  const pattern = /@(plugin|skill|agent|team|workflow|integration|api|mcp|db):/g
   for (const match of text.matchAll(pattern)) {
     const kind = match[1] as ComposerMentionChip['kind']
     const rest = text.slice(match.index! + match[0].length)
-    const knownIds = kind === 'plugin'
-      ? catalog?.pluginIds
-      : kind === 'skill'
-        ? catalog?.skillSlugs
-        : undefined
+    const knownIds = kind === 'plugin' ? catalog?.pluginIds
+      : kind === 'skill' ? catalog?.skillSlugs
+        : kind === 'agent' ? catalog?.agentIds
+          : kind === 'team' ? catalog?.teamIds
+            : kind === 'workflow' ? catalog?.workflowIds
+              : undefined
     const id = matchMentionId(rest, knownIds, kind)
     if (!id) continue
     const key = `${kind}:${id}`
@@ -333,8 +349,117 @@ export function getActiveComposerMentions(text: string, catalog?: ComposerMentio
   return chips
 }
 
+/** Split raw composer text without moving mentions away from their authored position. */
+export function getComposerContentParts(text: string, catalog?: ComposerMentionCatalog): ComposerContentPart[] {
+  const parts: ComposerContentPart[] = []
+  const pattern = /@(plugin|skill|agent|team|workflow|integration|api|mcp|db|audio):/g
+  let cursor = 0
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index!
+    const kind = match[1] as ComposerMentionChip['kind'] | 'audio'
+    const rest = text.slice(start + match[0].length)
+    const knownIds = kind === 'plugin' ? catalog?.pluginIds
+      : kind === 'skill' ? catalog?.skillSlugs
+        : kind === 'agent' ? catalog?.agentIds
+          : kind === 'team' ? catalog?.teamIds
+            : kind === 'workflow' ? catalog?.workflowIds
+              : undefined
+    const id = kind === 'audio'
+      ? fallbackMentionId(rest, /[A-Za-z0-9._-]/)
+      : matchMentionId(rest, knownIds, kind)
+    if (!id) continue
+    const end = start + match[0].length + id.length
+    if (start > cursor) parts.push({ type: 'text', value: text.slice(cursor, start), start: cursor, end: start })
+    parts.push({
+      type: 'mention',
+      mention: { kind, id } as ComposerMentionChip,
+      token: text.slice(start, end),
+      start,
+      end,
+    })
+    cursor = end
+  }
+  if (cursor < text.length) parts.push({ type: 'text', value: text.slice(cursor), start: cursor, end: text.length })
+  return parts
+}
+
+/** Insert a capability at the current raw selection, keeping readable spacing around it. */
+export function insertComposerMentionAtSelection(
+  text: string,
+  token: string,
+  selectionStart: number,
+  selectionEnd = selectionStart,
+): { text: string; caret: number } {
+  const start = Math.max(0, Math.min(selectionStart, text.length))
+  const end = Math.max(start, Math.min(selectionEnd, text.length))
+  if (text.includes(token)) return { text, caret: start }
+  const before = text.slice(0, start)
+  const after = text.slice(end)
+  const leading = before.length > 0 && !/\s$/.test(before) ? ' ' : ''
+  // Keep a real editable separator after the token, including at the end of
+  // the prompt. Otherwise WebKit types into the caret anchor and the new copy
+  // can inherit the token styling (or become part of the raw capability id).
+  const trailing = after.length === 0 || !/^\s/.test(after) ? ' ' : ''
+  const insertion = `${leading}${token}${trailing}`
+  return {
+    text: `${before}${insertion}${after}`,
+    caret: before.length + insertion.length,
+  }
+}
+
+export function composerMentionToken(mention: ComposerMentionChip): string {
+  return `@${mention.kind}:${mention.id}`
+}
+
+/**
+ * Remove capability directives from the user-facing editor value. The raw
+ * directives stay in Composer state and are still sent to the runtime.
+ */
+export function getComposerVisibleText(text: string, catalog?: ComposerMentionCatalog): string {
+  const ranges: Array<{ start: number; end: number }> = []
+  const pattern = /@(plugin|skill|agent|team|workflow|integration|api|mcp|db):/g
+  for (const match of text.matchAll(pattern)) {
+    const kind = match[1] as ComposerMentionChip['kind']
+    const rest = text.slice(match.index! + match[0].length)
+    const knownIds = kind === 'plugin' ? catalog?.pluginIds
+      : kind === 'skill' ? catalog?.skillSlugs
+        : kind === 'agent' ? catalog?.agentIds
+          : kind === 'team' ? catalog?.teamIds
+            : kind === 'workflow' ? catalog?.workflowIds
+              : undefined
+    const id = matchMentionId(rest, knownIds, kind)
+    if (!id) continue
+    ranges.push({ start: match.index!, end: match.index! + match[0].length + id.length })
+  }
+  if (ranges.length === 0) return text
+
+  let visible = ''
+  let cursor = 0
+  for (const range of ranges) {
+    visible += text.slice(cursor, range.start)
+    cursor = range.end
+  }
+  visible += text.slice(cursor)
+  return visible
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^[ \t]+/, '')
+    .replace(/[ \t]+$/, '')
+}
+
+/** Keep selected capabilities while editing only the visible prompt copy. */
+export function replaceComposerVisibleText(
+  rawText: string,
+  visibleText: string,
+  catalog?: ComposerMentionCatalog,
+): string {
+  const tokens = getActiveComposerMentions(rawText, catalog).map(composerMentionToken)
+  if (tokens.length === 0) return visibleText
+  const body = visibleText.replace(/^[ \t]+/, '')
+  return body ? `${tokens.join(' ')} ${body}` : `${tokens.join(' ')} `
+}
+
 /** Remove one mention token (and a following space) from composer text. */
-export function removeComposerMention(text: string, kind: ComposerMentionChip['kind'], id: string): string {
+export function removeComposerMention(text: string, kind: ComposerMentionChip['kind'] | 'audio', id: string): string {
   const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const pattern = new RegExp(`(?:^|\\s)@${kind}:${escaped}(?=\\s|$)`, 'g')
   return text

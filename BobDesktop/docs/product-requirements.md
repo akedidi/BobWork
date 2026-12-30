@@ -1008,7 +1008,7 @@ Searchable, organized by category:
 ### TC-1: Dependencies
 - IBM Bob Shell 2.x must be installed
 - macOS 12.0+ required
-- Node.js 22.15.0+ (for Bob)
+- Node.js 24.21.0+ (for Bob)
 - Internet connection for IBM authentication
 - Optional: Apple Developer certificates for signing/notarization
 

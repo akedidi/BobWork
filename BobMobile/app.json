@@ -3,9 +3,9 @@
     "name": "Bob Mobile",
     "slug": "bob-mobile",
     "version": "0.1.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "scheme": "bobmobile",
     "locales": {
       "fr": "./locales/fr.json",
@@ -18,7 +18,9 @@
       "bundleIdentifier": "com.bobwork.mobile",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Bob Mobile uses your photo library only when you attach an image to a prompt.",
-        "NSLocationWhenInUseUsageDescription": "Bob Mobile uses your location only when you enable it for nearby searches or route planning."
+        "NSLocationWhenInUseUsageDescription": "Bob Mobile uses your location only when you enable it for nearby searches or route planning.",
+        "NSSpeechRecognitionUsageDescription": "Bob Mobile uses speech recognition only when you dictate a message. Recognition runs on the device when available.",
+        "NSLocalNetworkUsageDescription": "Bob Mobile connects to the Bob Desktop computer you choose on your local network."
       }
     },
     "android": {
@@ -54,7 +56,15 @@
           "microphonePermission": "Allow Bob Mobile to record voice prompts that you choose to send to Bob Work."
         }
       ],
-      "expo-asset"
+      "expo-asset",
+      "./plugins/withSceneLifecycle",
+      "./plugins/withMobileVariants",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Bob Mobile to scan a Bob Desktop connection QR code or take a photo you choose to attach."
+        }
+      ]
     ]
   }
 }

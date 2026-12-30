@@ -130,14 +130,31 @@ pub fn plan_mcp_for_prompt(
         reasons.push("documents");
     }
 
-    if contains_any(&text, &["github", "pull request", "pull-request", "repo ", "repository"])
-        || text.contains("@integration:github")
+    if contains_any(
+        &text,
+        &[
+            "github",
+            "pull request",
+            "pull-request",
+            "repo ",
+            "repository",
+        ],
+    ) || text.contains("@integration:github")
     {
         keep.insert("bob-work-github".into());
         reasons.push("github");
     }
-    if contains_any(&text, &["outlook", "teams", "onedrive", "onenote", "calendrier", "email"])
-        || text.contains("@integration:outlook")
+    if contains_any(
+        &text,
+        &[
+            "outlook",
+            "teams",
+            "onedrive",
+            "onenote",
+            "calendrier",
+            "email",
+        ],
+    ) || text.contains("@integration:outlook")
         || text.contains("@integration:teams")
         || text.contains("@integration:onedrive")
     {
@@ -158,7 +175,10 @@ pub fn plan_mcp_for_prompt(
             "openstreetmap",
         ],
     ) || (text.contains("carte")
-        && contains_any(&text, &["route", "paris", "lyon", "map", "geo", "gps", "poi"]))
+        && contains_any(
+            &text,
+            &["route", "paris", "lyon", "map", "geo", "gps", "poi"],
+        ))
         || text.contains(" map ")
         || text.contains("maps")
         || text.contains("@skill:map-tools")
@@ -207,7 +227,7 @@ pub fn plan_mcp_for_prompt(
 
     // Custom API MCP servers referenced by name (tmdb, deepwiki, …)
     for token in prompt.split_whitespace() {
-        let lower = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+        let lower = token.trim_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '@' | ':' | '$'));
         if lower.starts_with("@mcp:") || lower.starts_with('$') {
             let name = lower.trim_start_matches("@mcp:").trim_start_matches('$');
             if !name.is_empty() {
@@ -222,6 +242,17 @@ pub fn plan_mcp_for_prompt(
             mode: McpLoadMode::None,
             keep,
             reason: "tâche native simple (fichier texte / édition basique)".into(),
+            chrome_enabled,
+        };
+    }
+
+    // Greetings / short chat must not pull the full MCP catalog (Bedrock rejects
+    // long `mcp__…` tool names; Bob Shell also stays lean for hello/hi).
+    if is_trivial_chat(&text) && keep.is_empty() && !mentioned_plugin {
+        return McpLazyPlan {
+            mode: McpLoadMode::None,
+            keep,
+            reason: "conversation courte / salutations — pas de MCP".into(),
             chrome_enabled,
         };
     }
@@ -243,6 +274,17 @@ pub fn plan_mcp_for_prompt(
             mode: McpLoadMode::Filtered,
             keep,
             reason: "mention skill-only — pas de MCP".into(),
+            chrome_enabled,
+        };
+    }
+
+    // Image / photo / plain-text attachments alone must not open the full MCP
+    // catalog — models otherwise invent bob-work-image / bob-work-files and thrash.
+    if keep.is_empty() && !mentioned_plugin && is_media_or_text_attachment_only(attachment_paths) {
+        return McpLazyPlan {
+            mode: McpLoadMode::None,
+            keep,
+            reason: "pièces jointes image/texte — pas de MCP (lire le fichier joint)".into(),
             chrome_enabled,
         };
     }
@@ -270,9 +312,7 @@ pub fn apply_mcp_plan(servers: &Map<String, Value>, plan: &McpLazyPlan) -> Map<S
         McpLoadMode::None => Map::new(),
         McpLoadMode::Full => servers
             .iter()
-            .filter(|(name, _)| {
-                !is_computer_use(name) && (plan.chrome_enabled || !is_chrome(name))
-            })
+            .filter(|(name, _)| !is_computer_use(name) && (plan.chrome_enabled || !is_chrome(name)))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect(),
         McpLoadMode::Filtered => servers
@@ -305,14 +345,49 @@ fn is_native_simple_task(text: &str) -> bool {
         "delete", "renomme", "rename", "liste", "list", "affiche", "show", "cat ", "echo ",
     ];
     let simple_targets = [
-        ".txt", "fichier vide", "empty file", "fichier texte", "text file", "readme", ".md",
-        "dossier", "directory", "folder",
+        ".txt",
+        "fichier vide",
+        "empty file",
+        "fichier texte",
+        "text file",
+        "readme",
+        ".md",
+        "dossier",
+        "directory",
+        "folder",
     ];
     let complex_signals = [
-        ".pptx", ".docx", ".xlsx", ".pdf", "powerpoint", "excel", "docx", "chrome", "navigateur",
-        "docling", "ocr", "architecture", "aks", "azure", "diagram", "plugin", "skill", "mcp",
-        "github", "outlook", "teams", "itinéraire", "presentation", "présentation", "chart",
-        "dashboard", "visuel", "visuali", "graphique", "echarts", "plotly",
+        ".pptx",
+        ".docx",
+        ".xlsx",
+        ".pdf",
+        "powerpoint",
+        "excel",
+        "docx",
+        "chrome",
+        "navigateur",
+        "docling",
+        "ocr",
+        "architecture",
+        "aks",
+        "azure",
+        "diagram",
+        "plugin",
+        "skill",
+        "mcp",
+        "github",
+        "outlook",
+        "teams",
+        "itinéraire",
+        "presentation",
+        "présentation",
+        "chart",
+        "dashboard",
+        "visuel",
+        "visuali",
+        "graphique",
+        "echarts",
+        "plotly",
     ];
     if complex_signals.iter().any(|s| text.contains(s)) {
         return false;
@@ -320,6 +395,69 @@ fn is_native_simple_task(text: &str) -> bool {
     let has_verb = simple_verbs.iter().any(|v| text.contains(v));
     let has_target = simple_targets.iter().any(|t| text.contains(t));
     has_verb && (has_target || text.len() < 120)
+}
+
+/// Short conversational turns (hello / thanks) that should not load MCP tools.
+pub fn is_trivial_chat(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Strip a leading conversation-summary wrapper used by ICA continuation.
+    let body = trimmed
+        .rsplit("User request:\n")
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    let lower = body.to_lowercase();
+    let compact: String = lower
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    let compact = compact.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.chars().count() > 48 {
+        return false;
+    }
+    let greetings = [
+        "hello",
+        "hello!",
+        "hi",
+        "hi!",
+        "hey",
+        "hey!",
+        "yo",
+        "salut",
+        "salut!",
+        "bonjour",
+        "bonjour!",
+        "bonsoir",
+        "bonsoir!",
+        "coucou",
+        "coucou!",
+        "hola",
+        "hallo",
+        "good morning",
+        "good evening",
+        "good night",
+        "ça va",
+        "ca va",
+        "merci",
+        "thanks",
+        "thank you",
+        "ok",
+        "okay",
+        "test",
+        "ping",
+    ];
+    if greetings.iter().any(|g| compact == *g) {
+        return true;
+    }
+    // Single short token without MCP/skill signals.
+    !compact.contains(' ')
+        && compact.chars().count() <= 16
+        && !compact.contains("mcp")
+        && !compact.contains("skill")
+        && !compact.contains("plugin")
 }
 
 fn is_visualize_html_task(text: &str) -> bool {
@@ -368,6 +506,25 @@ fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| text.contains(n))
 }
 
+/// True when every attachment is a common image/audio/plain-text file (Telegram
+/// photo/file confirmations). Office/PDF/etc. still load specialized MCP.
+fn is_media_or_text_attachment_only(attachment_paths: &[String]) -> bool {
+    if attachment_paths.is_empty() {
+        return false;
+    }
+    const OK: &[&str] = &[
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", "svg", "ico",
+        "txt", "md", "csv", "json", "log", "xml", "html", "htm", "css", "js", "ts", "py", "rs",
+        "mp3", "m4a", "wav", "ogg", "opus", "aac", "flac", "caf",
+    ];
+    attachment_paths.iter().all(|path| {
+        Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| OK.iter().any(|ok| ext.eq_ignore_ascii_case(ok)))
+    })
+}
+
 fn push_mention_servers(
     text: &str,
     chrome_enabled: bool,
@@ -394,9 +551,7 @@ fn push_mention_servers(
         keep.insert("bw-bob-work-documents-office-tools".into());
         reasons.push("mention-documents");
     }
-    if chrome_enabled
-        && (text.contains("chrome") || text.contains("builtin-chrome-control"))
-    {
+    if chrome_enabled && (text.contains("chrome") || text.contains("builtin-chrome-control")) {
         keep.insert("bob-work-chrome-control".into());
         reasons.push("mention-chrome");
     }
@@ -489,6 +644,26 @@ mod tests {
     }
 
     #[test]
+    fn hello_chat_gets_no_mcp() {
+        for prompt in [
+            "hello", "Hello!", "salut", "bonjour", "hi", "merci", "thanks",
+        ] {
+            let plan = plan_mcp_for_prompt(prompt, &[], true, false);
+            assert_eq!(
+                plan.mode,
+                McpLoadMode::None,
+                "expected no MCP for `{prompt}` ({})",
+                plan.reason
+            );
+            assert!(apply_mcp_plan(&sample_servers(), &plan).is_empty());
+        }
+        assert!(is_trivial_chat("hello"));
+        assert!(!is_trivial_chat(
+            "analyse tout le projet et propose une amélioration stratégique"
+        ));
+    }
+
+    #[test]
     fn powerpoint_prompt_keeps_pptx_mcp() {
         let plan = plan_mcp_for_prompt(
             "crée une présentation PowerPoint sur Azure",
@@ -514,7 +689,45 @@ mod tests {
         assert_eq!(plan.mode, McpLoadMode::Filtered);
         assert!(plan.keep.is_empty());
         let filtered = apply_mcp_plan(&sample_servers(), &plan);
-        assert!(filtered.is_empty(), "visualize-only must not load Chrome/Office MCP");
+        assert!(
+            filtered.is_empty(),
+            "visualize-only must not load Chrome/Office MCP"
+        );
+    }
+
+    #[test]
+    fn telegram_photo_attachment_skips_full_mcp() {
+        let plan = plan_mcp_for_prompt(
+            "Live-test photo Telegram. Confirme le format image en une phrase.",
+            &["/tmp/sess/telegram-upload-test.jpg".into()],
+            true,
+            true,
+        );
+        assert_eq!(plan.mode, McpLoadMode::None, "{}", plan.reason);
+        assert!(apply_mcp_plan(&sample_servers(), &plan).is_empty());
+    }
+
+    #[test]
+    fn plain_text_attachment_skips_full_mcp() {
+        let plan = plan_mcp_for_prompt(
+            "Confirme le nom du fichier en une phrase.",
+            &["/tmp/sess/telegram-upload-test.txt".into()],
+            true,
+            false,
+        );
+        assert_eq!(plan.mode, McpLoadMode::None, "{}", plan.reason);
+    }
+
+    #[test]
+    fn pdf_attachment_still_loads_documents_mcp() {
+        let plan = plan_mcp_for_prompt(
+            "Résume ce PDF.",
+            &["/tmp/sess/report.pdf".into()],
+            true,
+            false,
+        );
+        assert_eq!(plan.mode, McpLoadMode::Filtered);
+        assert!(plan.keep.iter().any(|k| k.contains("documents")));
     }
 
     #[test]
@@ -526,10 +739,7 @@ mod tests {
             false,
         );
         assert_eq!(plan.mode, McpLoadMode::Filtered);
-        assert!(plan
-            .keep
-            .iter()
-            .any(|k| k.contains("powerpoint")));
+        assert!(plan.keep.iter().any(|k| k.contains("powerpoint")));
     }
 
     #[test]
@@ -803,5 +1013,15 @@ mod tests {
         let restored = std::fs::read_to_string(&path).unwrap();
         assert!(restored.contains("keep-me"));
         assert!(!restored.contains("lazy-only"));
+    }
+}
+
+#[cfg(test)] mod explicit_app_tests {
+    use super::*;
+    #[test] fn explicit_mcp_mention_survives_punctuation_and_html_heuristics() {
+        let plan=plan_mcp_for_prompt("Affiche un graphique interactif avec @mcp:bob-mcp-sdk-demo.",&[],false,false);
+        assert_eq!(plan.mode,McpLoadMode::Filtered);assert!(plan.keep.contains("bob-mcp-sdk-demo"));
+        let plan=plan_mcp_for_prompt("Utilise $demo-server",&[],false,false);
+        assert!(plan.keep.contains("demo-server"));
     }
 }

@@ -69,6 +69,8 @@ A skill alone is **not** a plugin. Minimum:
 3. Honest `permissions` (objects `{ "type": "…" }`)
 4. Zero secrets in plain text (`${PLACEHOLDER}` or catalog OAuth)
 5. When the user describes **business workflows** (multi-step procedures, triggers, approvals), declare them in top-level `workflows` as **Open Workflow Specification (Serverless Workflow) 1.0** documents — do **not** put those into `skills` or only into `specializedMode.workflow` prose
+6. A complete SemVer `version` in `.bob-work-plugin.json` (`1.0.0` for a new plugin; bump it for every material update)
+7. Every implementation file the plugin needs is physically present in the bundle. Do not stop after writing `SKILL.md` and the manifest.
 
 ## User workflows (`workflows` — Open Workflow Specification)
 
@@ -176,6 +178,7 @@ Do **not** invent workflows the user did not ask for. Do **not** replace skills 
 
 ## `.bob-work-plugin.json` contract
 
+- `version`: **required SemVer**. Use `1.0.0` for a new plugin. Never omit it, leave it blank, or describe it only in prose.
 - `bobWorkImportConsent`: **`true`** (required) — Bob Work only auto-imports new personal plugins when this flag is set. Also write an empty `.bob-work-import-ok` file next to the manifest.
 - `category`: `recipe` | `integration` | `executable`
 - `permissions`: `[{ "type": "command.execute" }, …]` — never a bare string array
@@ -186,6 +189,20 @@ Do **not** invent workflows the user did not ask for. Do **not** replace skills 
 - `icon`: HTTPS favicon or Bob key (`plugin`, `word`, `github`, …) — never leave empty when a domain is identifiable
 - `skills`: prefer objects `[{ "name", "displayName", "description", "path": "skills/<id>/SKILL.md" }]`. String paths (`"skills/<id>/SKILL.md"`) or bare names are accepted and normalized on import. Always create nested files under `skills/<id>/SKILL.md`.
 - `resources`: array `{ "kind", "label", "optional", "notes", … }` — see **Resource kinds** below
+
+## Bundle completeness gate
+
+Before writing the manifest, make a short internal inventory of the files required by the requested behavior. Then create all of them:
+
+- deterministic parsing, conversion, API composition, packaging, extraction, or validation usually belongs in a real `scripts/*.py`, `scripts/*.sh`, or `scripts/*.js` helper;
+- reusable instructions belong in nested `skills/<id>/SKILL.md`;
+- reference material belongs in the existing supported bundle directories and must be linked from `SKILL.md`;
+- every `entrypoints[].path`, `resources[].script`, private dependency `entrypoint`, and workflow script argument must resolve to a regular file inside the bundle;
+- helpers must implement the requested behavior. Empty files, pseudocode, TODO-only scripts, and manifest-only declarations do not count;
+- run each created helper with a representative safe input. Fix failures before import;
+- re-read `.bob-work-plugin.json` and assert that `version`, `name`, `description`, `category`, `permissions`, and the selected executable surface are present before claiming success.
+
+If the requested plugin needs executable logic and no suitable shared runtime or external connector provides it, create the local Python or shell utility instead of omitting the implementation.
 
 ## Resource kinds (`resources[].kind`)
 
@@ -249,6 +266,8 @@ If the user provides a DB URL or credentials: Bob Work registers them in Integra
 Success **only** if:
 
 - Files written and manifest conforms to Bob Work import contract
+- `.bob-work-plugin.json` contains an explicit valid SemVer `version`
+- Every declared or behaviorally required Python/helper/script file exists in the bundle and has been exercised successfully
 - First import: `bobWorkImportConsent: true` **or** empty `.bob-work-import-ok` (either is enough)
 - No `.bob-work-import-error` file (if present, read it, fix, and re-sync — do not claim Plugins import succeeded)
 - `privateDependencies` is either empty or uses the V2 `id`/`kind`/`entrypoint` shape (never `source: "pypi"`)

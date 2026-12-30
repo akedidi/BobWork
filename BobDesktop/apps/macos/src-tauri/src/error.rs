@@ -33,10 +33,7 @@ pub enum AppError {
 
     /// Sandboxed run hit a hard resource or policy ceiling.
     #[error("{message}")]
-    SandboxLimitExceeded {
-        kind: String,
-        message: String,
-    },
+    SandboxLimitExceeded { kind: String, message: String },
 
     #[error("IO error: {0}")]
     Io(String),

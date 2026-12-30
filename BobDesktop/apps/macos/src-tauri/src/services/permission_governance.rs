@@ -176,9 +176,7 @@ pub fn approval_group(action_type: &str) -> &str {
         "subtask" | "bob.subtask" | "bob.execute.subtask" => "subtask",
         "subagent" | "spawn_subagent" | "bob.subagent" | "bob.execute.subagent" => "subagent",
         "mode" | "mode.switch" | "bob.mode" | "bob.execute.mode" => "mode",
-        other if other.starts_with("bob.execute.") => {
-            other.trim_start_matches("bob.execute.")
-        }
+        other if other.starts_with("bob.execute.") => other.trim_start_matches("bob.execute."),
         other => other,
     }
 }
@@ -212,20 +210,30 @@ pub fn composer_group_label_fr(group: &str) -> &'static str {
 
 /// Map a Bob Shell tool name to a composer permission group.
 pub fn tool_permission_group(tool_name: &str) -> Option<&'static str> {
+    if matches!(tool_name,"web_search"|"web_fetch") {return Some("read")}
     let short = tool_name
         .rsplit([':', '/', '.'])
         .next()
         .unwrap_or(tool_name);
     let short = short.rsplit("__").next().unwrap_or(short);
     match short {
-        "read_file" | "read_xlsx" | "search_files" | "list_files" | "glob" | "grep"
-        | "find_symbol" | "find_referencing_symbols" | "list_code_definition_names"
-        | "read_files" => Some("read"),
-        "write_file" | "write_to_file" | "apply_diff" | "insert_content"
-        | "search_and_replace" | "delete_file" | "remove_file" | "edit_file" => Some("edit"),
+        "read_file"
+        | "read_xlsx"
+        | "search_files"
+        | "list_files"
+        | "glob"
+        | "grep"
+        | "list_dir"
+        | "find_symbol"
+        | "find_referencing_symbols"
+        | "list_code_definition_names"
+        | "read_files"
+        | "search_ibm_docs" => Some("read"),
+        "write_file" | "write_to_file" | "apply_diff" | "insert_content" | "search_and_replace"
+        | "delete_file" | "remove_file" | "edit_file" => Some("edit"),
         "execute_command" | "run_command" => Some("execute"),
-        "use_mcp_tool" => Some("mcp"),
-        "update_todo_list" => Some("todo"),
+        "use_mcp_tool" | "list_mcp_tools" => Some("mcp"),
+        "update_todo_list" | "todo_write" => Some("todo"),
         "spawn_subagent" => Some("subagent"),
         "switch_mode" => Some("mode"),
         name if name.contains("skill") => Some("skill"),
@@ -250,17 +258,23 @@ pub fn resolve_composer_permission_group(action_type: &str) -> Option<&'static s
     tool_permission_group(action_type)
 }
 
+#[cfg(test)]
 pub fn is_task_permission_allowed(action_type: &str, allowed_permissions: &[String]) -> bool {
     let Some(group) = resolve_composer_permission_group(action_type) else {
         return false;
     };
-    allowed_permissions.iter().any(|permission| permission == group)
+    allowed_permissions
+        .iter()
+        .any(|permission| permission == group)
 }
 
 /// Composer sent an explicit allow-list that does not include this group.
 /// An empty list (scheduler / unspecified) is not treated as a denial.
 pub fn task_group_explicitly_denied(allowed_permissions: &[String], group: &str) -> bool {
-    !allowed_permissions.is_empty() && !allowed_permissions.iter().any(|permission| permission == group)
+    !allowed_permissions.is_empty()
+        && !allowed_permissions
+            .iter()
+            .any(|permission| permission == group)
 }
 
 /// Groups to pass to `bob run --disable-tool-groups`.
@@ -287,10 +301,7 @@ pub fn disabled_tool_groups(allowed_permissions: &[String], enforce: bool) -> Ve
 /// Actions that stay interactive even when they are outside the composer
 /// task-permission checklist (desktop bridge, session start, …).
 pub fn is_always_interactive_permission(action_type: &str) -> bool {
-    matches!(
-        action_type.trim(),
-        "computer.use" | "bob.session_start" | ACTION_SESSION_START
-    )
+    matches!(action_type.trim(), "computer.use" | ACTION_SESSION_START)
 }
 
 /// Auto-approve when:
@@ -302,7 +313,9 @@ pub fn should_auto_approve_task(action_type: &str, allowed_permissions: &[String
         return false;
     }
     match resolve_composer_permission_group(action_type) {
-        Some(group) => allowed_permissions.iter().any(|permission| permission == group),
+        Some(group) => allowed_permissions
+            .iter()
+            .any(|permission| permission == group),
         None => true,
     }
 }
@@ -527,14 +540,30 @@ mod tests {
         assert_eq!(approval_group("spawn_subagent"), "subagent");
         assert!(should_auto_approve_task("read", &["read".into()]));
         assert!(!should_auto_approve_task("execute", &["read".into()]));
-        assert!(!is_task_permission_allowed("bob.execute.edit", &["read".into()]));
-        assert!(is_task_permission_allowed("bob.execute.edit", &["edit".into()]));
+        assert!(!is_task_permission_allowed(
+            "bob.execute.edit",
+            &["read".into()]
+        ));
+        assert!(is_task_permission_allowed(
+            "bob.execute.edit",
+            &["edit".into()]
+        ));
         assert!(task_group_explicitly_denied(&["read".into()], "edit"));
-        assert!(!task_group_explicitly_denied(&["read".into(), "edit".into()], "edit"));
+        assert!(!task_group_explicitly_denied(
+            &["read".into(), "edit".into()],
+            "edit"
+        ));
         assert!(!task_group_explicitly_denied(&[], "edit"));
         assert_eq!(tool_permission_group("write_to_file"), Some("edit"));
         assert_eq!(tool_permission_group("execute_command"), Some("execute"));
         assert_eq!(tool_permission_group("use_mcp_tool"), Some("mcp"));
+        assert_eq!(tool_permission_group("todo_write"), Some("todo"));
+        assert_eq!(tool_permission_group("list_mcp_tools"), Some("mcp"));
+        assert_eq!(tool_permission_group("list_dir"), Some("read"));
+        assert_eq!(tool_permission_group("run_command"), Some("execute"));
+        assert_eq!(tool_permission_group("load_skill"), Some("skill"));
+        assert_eq!(tool_permission_group("web_search"), Some("read"));
+        assert_eq!(tool_permission_group("web_fetch"), Some("read"));
         assert_eq!(
             tool_permission_group("mcp__bob-work-chrome-control_6001__web_fetch"),
             None
@@ -603,5 +632,31 @@ mod tests {
             )
             .expect("policy");
         assert_eq!(policy, "\"ask_for_important\"");
+    }
+}
+
+/// Permission ceilings are common to interactive Bob ACP and the Agno harness.
+/// Plan document path checks remain enforced by each filesystem boundary.
+pub fn mode_blocks_group(mode: &str, group: &str) -> bool {
+    let mode = mode.trim().to_ascii_lowercase();
+    let group = match group { "switch_mode" => "mode", other => approval_group(other) };
+    let ask = matches!(mode.as_str(), "ask" | "quick_chat");
+    let plan = matches!(mode.as_str(), "plan" | "planning");
+    ((ask || plan) && matches!(group, "execute" | "mode")) || (ask && matches!(group, "edit" | "todo"))
+}
+
+#[cfg(test)]
+mod common_mode_tests {
+    use super::*;
+    #[test]
+    fn checked_permissions_cannot_escalate_ask_or_plan() {
+        for mode in ["ask", "quick_chat", "plan", "planning", " Plan "] {
+            for group in ["execute", "command.execute", "mode.switch", "switch_mode"] { assert!(mode_blocks_group(mode,group), "{mode}:{group}"); }
+            assert!(!mode_blocks_group(mode,"read"));
+        }
+        assert!(mode_blocks_group("ask","file.write"));
+        assert!(mode_blocks_group("ask","todo"));
+        assert!(!mode_blocks_group("plan","edit"));
+        assert!(!mode_blocks_group("agent","execute"));
     }
 }

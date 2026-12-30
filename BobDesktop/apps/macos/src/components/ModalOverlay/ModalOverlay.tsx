@@ -45,7 +45,11 @@ export function ModalOverlay({
     const focusable = overlay?.querySelector<HTMLElement>(
       '[autofocus], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
     )
-    window.requestAnimationFrame(() => (focusable ?? overlay)?.focus())
+    const focusFrame = window.requestAnimationFrame(() => {
+      // A user or assistive tool may already have focused a field while the
+      // opening frame was pending. Never steal that focus during typing.
+      if (!overlay?.contains(document.activeElement)) (focusable ?? overlay)?.focus()
+    })
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!overlayRef.current) return
@@ -76,6 +80,7 @@ export function ModalOverlay({
     }
     document.addEventListener('keydown', onKeyDown)
     return () => {
+      window.cancelAnimationFrame(focusFrame)
       document.removeEventListener('keydown', onKeyDown)
       ;(restoreFocusTo?.current ?? previouslyFocused)?.focus()
     }

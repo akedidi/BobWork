@@ -39,19 +39,6 @@ pub struct QuantumValidation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct QuantumCircuitAnalysis {
-    pub qubits: u32,
-    pub classical_bits: u32,
-    pub depth: u32,
-    pub size: u32,
-    pub operation_counts: serde_json::Value,
-    pub two_qubit_operations: u32,
-    pub measurements: u32,
-    pub parameters: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum QuantumExecutionTarget {
     LocalSimulator,

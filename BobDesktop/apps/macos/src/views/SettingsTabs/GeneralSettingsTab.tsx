@@ -6,7 +6,7 @@ import { open as chooseFile, save as chooseSavePath } from '@tauri-apps/plugin-d
 import { relaunch } from '@tauri-apps/plugin-process'
 import { useNavigate } from 'react-router-dom'
 import { importConversations, exportConversations, openDataDir, exportDiagnostics, purgeAppCache, createDatabaseBackup, restoreDatabaseBackup, requestNotificationAuthorization, openMacosPrivacyPane, requestVoiceDictationPermission, requestMicrophonePermission, requestChromeAutomationPermission, requestAccessibilityPermission } from '../../lib/ipc'
-import { useT } from '../../i18n'
+import { useT, useI18n } from '../../i18n'
 import { UsageMeter } from '../../components/UsageMeter/UsageMeter'
 import { LoadErrorBanner } from '../../components/LoadErrorBanner'
 import ModesView from '../ModesView'
@@ -27,6 +27,8 @@ function firstNonEmpty(...values: Array<string | null | undefined>) {
   
 
 export default function GeneralSettingsTab(props: any) {
+  const { locale } = useI18n()
+  const build = props.appBuildInfo as { id: string; timestamp: number } | null
   const { t, settings, change, settingsError, updateInfo, appVersion, appName, updateBusy, checkUpdate, installUpdate, notificationBundleHint, usageLoading, usage, profileLoading, installationFound, installationLabel, authReady, authMethod, profile, authSnapshot, sessionKeyStatus, install, refreshProfile, apiKey, setApiKey, saveKey, bobExtrasReady, grantsLoading, grants, grantsError, revokeGrant, mcpEnabled, subagentsEnabled, computerUseEnabled, chromeControlEnabled, sandboxMode, chromeLoading, chromeStatus, chromeError, refreshChromeStatus, chromeTools, computerUseLoading, computerUseStatus, computerUseError, refreshComputerUseStatus, computerUseTools, exportFormat, setExportFormat, databaseBackups, setStatus, setDatabaseBackups, showTransientStatus } = props
   const storeCurrentVersion = useUpdateStore(state => state.currentVersion)
   const displayedVersion = firstNonEmpty(appVersion, updateInfo?.currentVersion, storeCurrentVersion)
@@ -108,6 +110,10 @@ export default function GeneralSettingsTab(props: any) {
                 <p className="settings-note">{app}</p>
               </div>
               <span className="settings-version-value" data-testid="settings-app-version">{displayedVersion}</span>
+            </div>
+            <div data-testid="settings-build-info">
+              <StatusRow title={t('settings.buildIdentifier')} value={build?.id ?? '—'} />
+              <StatusRow title={t('settings.builtAt')} value={build ? new Date(build.timestamp).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'long' }) : '—'} />
             </div>
             {updateInfo?.available && (
               <>

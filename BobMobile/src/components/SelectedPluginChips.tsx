@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import React, { type ComponentProps } from 'react'
 import { Image, type ImageSourcePropType, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 import type { CatalogPlugin } from '../types'
 
 type IconName = ComponentProps<typeof Ionicons>['name']
@@ -47,10 +47,13 @@ function pluginIcon(plugin: CatalogPlugin): IconName {
 function pluginColor(plugin: CatalogPlugin): string {
   let hash = 0
   for (const character of plugin.id) hash = ((hash << 5) - hash + character.charCodeAt(0)) | 0
-  return palette[Math.abs(hash) % palette.length] ?? colors.accent
+  return palette[Math.abs(hash) % palette.length] ?? '#6C8EFF'
 }
 
 export function PluginGlyph({ plugin, size = 16 }: { plugin: CatalogPlugin; size?: number }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const color = pluginColor(plugin)
   const logo = providerLogo(plugin)
   return <View style={[styles.glyph, { backgroundColor: `${color}22` }]}>{logo ? <Image source={logo} style={{ width: size, height: size }} resizeMode="contain" /> : <Ionicons name={pluginIcon(plugin)} size={size} color={color} />}</View>
@@ -67,6 +70,9 @@ export function SelectedPluginChips({
   removeLabel: (name: string) => string
   onRemove: (id: string) => void
 }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   if (plugins.length === 0) return null
   return (
     <ScrollView
@@ -89,7 +95,7 @@ export function SelectedPluginChips({
   )
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   scroller: { height: 39, flexGrow: 0, flexShrink: 0 },
   content: { height: 39, alignItems: 'flex-start', gap: 7, paddingBottom: 7 },
   chip: { maxWidth: 230, minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 7, paddingLeft: 5, paddingRight: 8, borderRadius: 11, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },

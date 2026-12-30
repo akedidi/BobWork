@@ -9,9 +9,11 @@ import { LoadErrorBanner } from '../components/LoadErrorBanner'
 import type { Task, TaskDetail, TaskEvent, TaskIO } from '@bob-work/shared-types'
 import { useT } from '../i18n'
 import { useAppDialog } from '../components/AppDialog'
+import { useAppStore } from '../stores/appStore'
 
 const ACTIVE_STATES = ['draft', 'queued', 'starting', 'running', 'awaiting_info', 'awaiting_approval', 'paused']
 const DONE_STATES = ['completed', 'failed', 'cancelled', 'expired']
+const taskInterrupted = (task: Task) => Array.isArray(task.errors) && task.errors.some(error => error && typeof error === 'object' && 'code' in error && error.code === 'desktop-interrupted')
 
 function useTaskStateLabels(): Record<string, string> {
   const t = useT()
@@ -197,7 +199,7 @@ function TaskCard({ task, selected, stateLabel, onOpen, onPin, onCancel }: { tas
         <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
           <div style={{ fontWeight: 550, fontSize: 13.5, lineHeight: 1.4 }}>{task.objective}</div>
           <div style={{ display: 'flex', gap: 9, marginTop: 7, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span className={`task-state ${task.state}`}>{stateLabel[task.state] ?? task.state}</span>
+            <span className={`task-state ${task.state}`}>{taskInterrupted(task) ? t('tasks.interrupted') : stateLabel[task.state] ?? task.state}</span>
             {task.mode && <span className="meta-pill">{task.mode}</span>}
             {task.scheduleId && <span className="meta-pill">{t('tasks.scheduled')}</span>}
             <time style={{ color: 'var(--text-muted)', fontSize: 11, marginLeft: 'auto' }}>{formatDate(task.updatedAt)}</time>
@@ -213,6 +215,7 @@ function TaskCard({ task, selected, stateLabel, onOpen, onPin, onCancel }: { tas
 
 function TaskDrawer({ detail, loading, stateLabel, onPin, onClose }: { detail: TaskDetail | null; loading: boolean; stateLabel: Record<string, string>; onPin: (task: Task) => void; onClose: () => void }) {
   const t = useT()
+  const agentProvider = useAppStore(state => state.settings?.agentProvider ?? 'bob')
   const navigate = useNavigate()
   return (
     <aside className="task-drawer">
@@ -224,20 +227,20 @@ function TaskDrawer({ detail, loading, stateLabel, onPin, onClose }: { detail: T
       {loading || !detail ? <Empty icon={<Spinner />} text={t('common.loading')} /> : <>
         <h2 style={{ fontSize: 15, lineHeight: 1.4, margin: '0 0 10px' }}>{detail.task.objective}</h2>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          <span className={`task-state ${detail.task.state}`}>{stateLabel[detail.task.state] ?? detail.task.state}</span>
+          <span className={`task-state ${detail.task.state}`}>{taskInterrupted(detail.task) ? t('tasks.interrupted') : stateLabel[detail.task.state] ?? detail.task.state}</span>
           {detail.task.mode && <span className="meta-pill">{t('tasks.mode')} {detail.task.mode}</span>}
           {detail.task.shellTaskId && <span className="meta-pill" title={detail.task.shellTaskId}>{t('tasks.shellResumable')}</span>}
         </div>
         {detail.task.conversationId && <button className="secondary-btn" style={{ marginTop: 12 }} onClick={() => navigate(`/chat/${detail.task.conversationId}`)}>{t('tasks.openConversation')}</button>}
-        {detail.task.conversationId && detail.task.resumable && detail.task.shellTaskId && !ACTIVE_STATES.includes(detail.task.state) && (
+        {detail.task.conversationId && ((detail.task.resumable && detail.task.shellTaskId) || taskInterrupted(detail.task)) && !ACTIVE_STATES.includes(detail.task.state) && (
           <button className="primary-btn" style={{ marginTop: 12, marginLeft: 8 }} onClick={() => navigate(`/chat/${detail.task.conversationId}`, {
             state: {
               initialPrompt: t('tasks.resumePrompt'),
               mode: detail.task.mode ?? 'agent',
               projectId: detail.task.projectId,
-              resumeTaskId: detail.task.id,
+              resumeTaskId: agentProvider === 'ica' || (detail.task.resumable && detail.task.shellTaskId) ? detail.task.id : undefined,
             },
-          })}>{t('tasks.resumeWithBob')}</button>
+          })}>{t('tasks.resumeWork')}</button>
         )}
         {detail.task.summary && <Section title={t('tasks.result')}><TaskResultMarkdown value={detail.task.summary} /></Section>}
         <Section title={t('tasks.attempts', { count: detail.runs.length })}>

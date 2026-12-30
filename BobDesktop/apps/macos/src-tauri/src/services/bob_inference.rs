@@ -2,7 +2,9 @@
 //! Used for lightweight jobs such as conversation titles — avoids spawning `bob run`.
 
 use crate::error::{AppError, AppResult};
-use crate::services::bob_usage::{gateway_auth_headers, resolve_gateway_auth_public, GatewayAuthKind};
+use crate::services::bob_usage::{
+    gateway_auth_headers, resolve_gateway_auth_public, GatewayAuthKind,
+};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -12,10 +14,14 @@ const TITLE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// One-shot chat completion. Returns the assistant text content.
 pub async fn chat_completion_text(system: &str, user: &str) -> AppResult<String> {
+    complete_text(system, user, 64, TITLE_TIMEOUT).await
+}
+
+/// Tool-free inference with a bounded budget; also used by contextual discovery.
+pub async fn complete_text(system: &str, user: &str, max_tokens: u32, timeout: Duration) -> AppResult<String> {
     let (gateway, auth) = resolve_gateway_auth_public()?.ok_or_else(|| {
         AppError::BobAuthFailed(
-            "Aucune authentification Bob (clé API ou session SSO) pour l’inférence directe."
-                .into(),
+            "Aucune authentification Bob (clé API ou session SSO) pour l’inférence directe.".into(),
         )
     })?;
     let url = format!(
@@ -25,7 +31,7 @@ pub async fn chat_completion_text(system: &str, user: &str) -> AppResult<String>
     let body = json!({
         "model": DEFAULT_MODEL,
         "temperature": 0.2,
-        "max_tokens": 64,
+        "max_tokens": max_tokens.clamp(64, 4096),
         "messages": [
             { "role": "system", "content": system },
             { "role": "user", "content": user }
@@ -33,7 +39,7 @@ pub async fn chat_completion_text(system: &str, user: &str) -> AppResult<String>
     });
 
     let client = Client::builder()
-        .timeout(TITLE_TIMEOUT)
+        .timeout(timeout)
         .build()
         .map_err(|error| AppError::BobExecutionFailed(error.to_string()))?;
 

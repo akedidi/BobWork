@@ -58,11 +58,60 @@ export function isBuiltinSkill(skill: Pick<WorkspaceSkill, 'slug' | 'builtin'>):
   return BUILTIN_SKILL_SLUGS.has(skill.slug)
 }
 
+export function isIcaSkill(skill: Pick<WorkspaceSkill, 'scope' | 'slug'>): boolean {
+  return skill.scope === 'global-ica'
+}
+
 export function isBuiltinPlugin(plugin: Pick<Plugin, 'id' | 'manifest'>): boolean {
   if (plugin.id.startsWith('builtin-')) return true
   const manifest = plugin.manifest as { builtin?: boolean; slug?: string } | undefined
   if (manifest?.builtin) return true
   return Boolean(manifest?.slug && BUILTIN_PLUGIN_SLUGS.has(manifest.slug))
+}
+
+export function isIcaPlugin(plugin: Pick<Plugin, 'id' | 'manifest'>): boolean {
+  const id = plugin.id.trim().toLocaleLowerCase()
+  const manifest = plugin.manifest as unknown as Record<string, unknown> | undefined
+  const productFamily = `${manifest?.productFamily ?? ''}`.trim().toLocaleLowerCase()
+  const runtimeFamily = `${manifest?.runtimeFamily ?? ''}`.trim().toLocaleLowerCase()
+  return id.startsWith('builtin-ica-')
+    || productFamily === 'ica'
+    || runtimeFamily === 'ica'
+}
+
+export function preferIcaItems<T>(items: T[], isIca: (item: T) => boolean, prefer: boolean): T[] {
+  if (!prefer) return items
+  const ica: T[] = []
+  const rest: T[] = []
+  for (const item of items) {
+    if (isIca(item)) ica.push(item)
+    else rest.push(item)
+  }
+  return [...ica, ...rest]
+}
+
+export type SkillListSectionId = 'personal' | 'ica' | 'builtin'
+
+export type SkillListSection = {
+  id: SkillListSectionId
+  titleKey: 'skills.sectionYours' | 'skills.sectionIca' | 'skills.sectionBuiltin'
+  skills: WorkspaceSkill[]
+}
+
+export function groupSkillsForDisplay(skills: WorkspaceSkill[]): SkillListSection[] {
+  const personal: WorkspaceSkill[] = []
+  const ica: WorkspaceSkill[] = []
+  const builtin: WorkspaceSkill[] = []
+  for (const skill of skills) {
+    if (isIcaSkill(skill)) ica.push(skill)
+    else if (isBuiltinSkill(skill)) builtin.push(skill)
+    else personal.push(skill)
+  }
+  return ([
+    { id: 'personal' as const, titleKey: 'skills.sectionYours' as const, skills: sortSkillsForDisplay(personal) },
+    { id: 'ica' as const, titleKey: 'skills.sectionIca' as const, skills: sortSkillsForDisplay(ica) },
+    { id: 'builtin' as const, titleKey: 'skills.sectionBuiltin' as const, skills: sortSkillsForDisplay(builtin) },
+  ] satisfies SkillListSection[]).filter(section => section.skills.length > 0)
 }
 
 /** Non-builtin plugins first (newest updatedAt), then builtins (newest updatedAt). */

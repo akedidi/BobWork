@@ -3,7 +3,7 @@ import React, { useMemo } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
 import { WebView } from 'react-native-webview'
 import type { MapSpec } from '../mapSpec'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 
 function mapHtml(spec: MapSpec) {
   const payload = JSON.stringify(spec).replace(/</g, '\\u003c')
@@ -19,6 +19,9 @@ function mapHtml(spec: MapSpec) {
 }
 
 export function ConversationMapCard({ spec }: { spec: MapSpec }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const source = useMemo(() => ({ html: mapHtml(spec) }), [spec])
   const count = spec.markers.filter(marker => Number.isFinite(marker.lat) && Number.isFinite(marker.lon)).length
   return <View style={styles.card} accessibilityLabel={spec.title}>
@@ -27,7 +30,7 @@ export function ConversationMapCard({ spec }: { spec: MapSpec }) {
   </View>
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   card: { overflow: 'hidden', marginTop: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 14, backgroundColor: colors.surface },
   header: { minHeight: 46, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { flex: 1, color: colors.text, fontSize: 13, lineHeight: 17, fontWeight: '800' },

@@ -9,6 +9,20 @@ const t = (key: Parameters<typeof translate>[1], params?: Record<string, string 
 afterEach(() => setTestLocale('fr'))
 
 describe('localizeActivityTitle', () => {
+  it('localizes native compaction notifications and lifecycle events', () => {
+    setTestLocale('fr')
+    expect(localizeActivityTitle(t, { eventType: 'compaction_completed', title: 'Native compaction' })).toBe('Conversation compressée par Bob')
+    expect(localizeActivityTitle(t, { eventType: 'session_resumed', title: 'ACP session' })).toBe('Session Bob reprise')
+    setTestLocale('es')
+    expect(localizeActivityTitle(t, { eventType: 'compaction_completed', title: 'Native compaction' })).toBe('Conversación comprimida por Bob')
+  })
+
+  it('labels protection status and blocked commands in the activity timeline', () => {
+    setTestLocale('fr')
+    expect(localizeActivityTitle(t, { eventType: 'protection_finished', title: 'Execution protections' })).toBe('Protections d’exécution')
+    expect(localizeActivityTitle(t, { eventType: 'protection_error', title: 'Command blocked' })).toBe('Commande bloquée')
+  })
+
   it('maps english backend titles to french labels', () => {
     setTestLocale('fr')
     expect(localizeActivityTitle(t, {
@@ -59,5 +73,24 @@ describe('localizeActivityTitle', () => {
       title: 'Mise à jour du plan',
       toolName: 'update_todo_list',
     })).toBe('Updating plan')
+  })
+
+  it('turns Agno protocol names into meaningful actions', () => {
+    setTestLocale('fr')
+    expect(localizeActivityTitle(t, {
+      eventType: 'step',
+      title: 'ICA · Agno',
+      payload: { mode: 'orchestrator', runtime: 'agno' },
+    })).toBe('Coordination des actions')
+    expect(localizeActivityTitle(t, {
+      eventType: 'tool_started',
+      title: 'run_command',
+      toolName: 'run_command',
+    })).toBe('Exécution d’une commande')
+    expect(localizeActivityTitle(t, {
+      eventType: 'tool_started',
+      title: 'list_dir',
+      toolName: 'list_dir',
+    })).toBe('Parcours des fichiers')
   })
 })

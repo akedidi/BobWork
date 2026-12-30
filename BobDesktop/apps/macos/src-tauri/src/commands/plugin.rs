@@ -2,7 +2,8 @@ use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::plugin::{
     CreatePluginInput, Plugin, PluginExtensionStatus, PluginFileResource, PluginLinkedDatabase,
-    PluginMcpStatus, PluginMcpTestResult, PluginResourceStatus, PluginValidationResult,
+    PluginMcpStatus, PluginMcpTestResult, PluginResourceStatus, PluginSkillText,
+    PluginValidationResult,
 };
 use crate::services::bob::BobService;
 use crate::services::plugin::PluginService;
@@ -72,6 +73,23 @@ pub async fn get_plugins(
 #[tauri::command]
 pub async fn get_plugin(id: String, db: State<'_, Database>) -> Result<Option<Plugin>, AppError> {
     PluginService::new().get_by_reference(&db, &id)
+}
+
+#[tauri::command]
+pub async fn get_plugin_package_path(
+    plugin_id: String,
+    db: State<'_, Database>,
+) -> Result<String, AppError> {
+    let plugin = PluginService::new()
+        .get_by_id(&db, &plugin_id)?
+        .ok_or_else(|| AppError::NotFound(format!("Plugin {} not found", plugin_id)))?;
+    let path = PluginMcpService::bundle_dir(&plugin.manifest)?
+        .canonicalize()
+        .map_err(|_| AppError::NotFound("Dossier du plugin introuvable".into()))?;
+    if !path.is_dir() {
+        return Err(AppError::NotFound("Dossier du plugin introuvable".into()));
+    }
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -227,6 +245,17 @@ pub async fn get_plugin_mcp_status(
             .map(|record| record.summary());
     }
     Ok(statuses)
+}
+
+#[tauri::command]
+pub async fn get_plugin_skills(
+    plugin_id: String,
+    db: State<'_, Database>,
+) -> Result<Vec<PluginSkillText>, AppError> {
+    let plugin = PluginService::new()
+        .get_by_reference(&db, &plugin_id)?
+        .ok_or_else(|| AppError::NotFound(format!("Plugin {} not found", plugin_id)))?;
+    Ok(PluginService::new().skill_texts(&plugin))
 }
 
 #[tauri::command]

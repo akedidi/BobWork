@@ -1,0 +1,2 @@
+# Dev / CI test deps for the ICA Agno sidecar
+pytest==8.4.2

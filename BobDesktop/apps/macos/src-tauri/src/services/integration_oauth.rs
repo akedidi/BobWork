@@ -92,7 +92,6 @@ pub struct DeviceFlowStart {
 struct PendingOAuthSession {
     provider: &'static str,
     integration_id: String,
-    state: String,
     code_verifier: String,
     client_id: String,
     client_secret: Option<String>,
@@ -176,8 +175,9 @@ impl IntegrationOAuthService {
 
     pub fn oauth_provider_ready(&self, provider: &str) -> bool {
         if provider == "monday" {
-            // DCR happens on connect — treat Monday as always ready for PKCE.
-            return true;
+            // Monday.com is API-token only in the catalog. A leftover MCP DCR
+            // client must not look like a connected OAuth app.
+            return false;
         }
         self.get_client_config(provider).ok().flatten().is_some()
     }
@@ -243,13 +243,6 @@ impl IntegrationOAuthService {
                 let _ = vault.delete(&Self::client_secret_vault_key(provider));
             }
         }
-        Ok(())
-    }
-
-    pub fn clear_client_config(&self, provider: &str) -> AppResult<()> {
-        let vault = KeychainService::new();
-        let _ = vault.delete(&Self::client_id_vault_key(provider));
-        let _ = vault.delete(&Self::client_secret_vault_key(provider));
         Ok(())
     }
 
@@ -330,7 +323,11 @@ impl IntegrationOAuthService {
         // without the issuing client ID, which made the UI say "connected"
         // forever even though every Graph call failed.
         let token_usable = tokens.as_ref().is_some_and(|bundle| {
-            !Self::token_expired(bundle)
+            let personal_or_ssh =
+                matches!(bundle.auth_mode.as_deref(), Some("token") | Some("ssh"))
+                    || provider == Some("monday");
+            personal_or_ssh
+                || !Self::token_expired(bundle)
                 || (bundle
                     .refresh_token
                     .as_deref()
@@ -387,6 +384,7 @@ impl IntegrationOAuthService {
     }
 
     /// Seeds OAuth tokens during E2E runs without opening a browser.
+    #[cfg(feature = "e2e")]
     pub fn seed_e2e_oauth_token(
         &self,
         provider: &str,
@@ -563,7 +561,6 @@ impl IntegrationOAuthService {
             PendingOAuthSession {
                 provider,
                 integration_id: integration_id.to_string(),
-                state: state.clone(),
                 code_verifier,
                 client_id: client.client_id.clone(),
                 client_secret: client.client_secret.clone(),
@@ -1423,6 +1420,42 @@ mod tests {
 
         assert!(!service.connection_status("github", false).connected);
         assert_eq!(service.access_token_for_provider("github").unwrap(), None);
+    }
+
+    #[test]
+    fn monday_without_api_token_is_not_configured_or_connected() {
+        let root = tempfile::tempdir().expect("vault root");
+        crate::services::keychain::init_secret_vault(root.path());
+        let status = IntegrationOAuthService::new().connection_status("monday", false);
+        assert!(!status.connected);
+        assert!(!status.oauth_client_configured);
+    }
+
+    #[test]
+    fn monday_api_token_stays_connected_even_with_an_expiry() {
+        let root = tempfile::tempdir().expect("vault root");
+        crate::services::keychain::init_secret_vault(root.path());
+        let service = IntegrationOAuthService::new();
+        service
+            .store_tokens(
+                "monday",
+                &OAuthTokenBundle {
+                    access_token: "eyJ-monday-api-token".into(),
+                    refresh_token: None,
+                    token_type: Some("Bearer".into()),
+                    scope: None,
+                    expires_at: Some("2020-01-01T00:00:00Z".into()),
+                    account_label: Some("ops@acme.com".into()),
+                    client_id: None,
+                    auth_mode: Some("token".into()),
+                },
+            )
+            .expect("store monday api token");
+
+        let status = service.connection_status("monday", false);
+        assert!(status.connected);
+        assert!(!status.oauth_client_configured);
+        assert_eq!(status.auth_method.as_deref(), Some("token"));
     }
 
     #[test]

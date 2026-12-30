@@ -108,13 +108,17 @@ impl ConversationService {
     }
 
     /// Delete conversations that never received a user prompt (stale drafts).
-    /// Skips very recent rows so an in-flight first send is not removed.
+    /// Skips durable Bot chats and very recent rows during an in-flight first send.
     pub fn purge_promptless(&self, db: &Database) -> AppResult<usize> {
         let cutoff = (Utc::now() - chrono::Duration::seconds(45)).to_rfc3339();
         let conn = db.conn.lock().unwrap();
         let deleted = conn.execute(
             "DELETE FROM conversations
              WHERE date < ?1
+               AND NOT EXISTS (
+                 SELECT 1 FROM moves_agents a
+                 WHERE a.conversation_id = conversations.id
+               )
                AND NOT EXISTS (
                  SELECT 1 FROM messages m
                  WHERE m.conversation_id = conversations.id AND m.author = 'user'
@@ -846,9 +850,11 @@ impl ConversationService {
                     row.get::<_, bool>(7).unwrap_or(false),
                     row.get::<_, bool>(8).unwrap_or(true),
                     row.get::<_, Option<String>>(9)?,
-                    row.get::<_, String>(10).unwrap_or_else(|_| "{}".to_string()),
+                    row.get::<_, String>(10)
+                        .unwrap_or_else(|_| "{}".to_string()),
                     row.get::<_, bool>(11).unwrap_or(false),
-                    row.get::<_, String>(12).unwrap_or_else(|_| "[]".to_string()),
+                    row.get::<_, String>(12)
+                        .unwrap_or_else(|_| "[]".to_string()),
                 ))
             })?
             .filter_map(Result::ok)
@@ -934,11 +940,15 @@ impl ConversationService {
                         row.get::<_, String>(5).unwrap_or_else(|_| "[]".to_string()),
                         row.get::<_, String>(6).unwrap_or_else(|_| "[]".to_string()),
                         row.get::<_, String>(7).unwrap_or_else(|_| "[]".to_string()),
-                        row.get::<_, String>(8).unwrap_or_else(|_| "sent".to_string()),
+                        row.get::<_, String>(8)
+                            .unwrap_or_else(|_| "sent".to_string()),
                         row.get::<_, String>(9).unwrap_or_else(|_| "[]".to_string()),
-                        row.get::<_, String>(10).unwrap_or_else(|_| "[]".to_string()),
-                        row.get::<_, String>(11).unwrap_or_else(|_| "[]".to_string()),
-                        row.get::<_, String>(12).unwrap_or_else(|_| "[]".to_string()),
+                        row.get::<_, String>(10)
+                            .unwrap_or_else(|_| "[]".to_string()),
+                        row.get::<_, String>(11)
+                            .unwrap_or_else(|_| "[]".to_string()),
+                        row.get::<_, String>(12)
+                            .unwrap_or_else(|_| "[]".to_string()),
                         row.get::<_, String>(13)?,
                     ))
                 })?
@@ -995,10 +1005,10 @@ impl ConversationService {
 
 fn table_has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> bool {
     connection
-        .prepare(&format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"))
-        .and_then(|mut statement| {
-            statement.query_row(params![column], |row| row.get::<_, i64>(0))
-        })
+        .prepare(&format!(
+            "SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1"
+        ))
+        .and_then(|mut statement| statement.query_row(params![column], |row| row.get::<_, i64>(0)))
         .map(|count| count > 0)
         .unwrap_or(false)
 }
@@ -1025,9 +1035,9 @@ fn payload_contains_plan_steps(value: &serde_json::Value, depth: usize) -> bool 
     };
     for key in ["todos", "steps", "items", "tasks"] {
         match object.get(key) {
-            Some(serde_json::Value::Array(items)) if items.len() >= 2 => return true,
+            Some(serde_json::Value::Array(items)) if !items.is_empty() => return true,
             Some(serde_json::Value::String(items))
-                if items.lines().filter(|line| !line.trim().is_empty()).count() >= 2 =>
+                if items.lines().any(|line| !line.trim().is_empty()) =>
             {
                 return true;
             }
@@ -1038,7 +1048,6 @@ fn payload_contains_plan_steps(value: &serde_json::Value, depth: usize) -> bool 
         .values()
         .any(|nested| payload_contains_plan_steps(nested, depth + 1))
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelatedContextSnippet {
@@ -1075,6 +1084,23 @@ mod tests {
     use crate::models::conversation::{AddMessageInput, CreateConversationInput};
     use crate::models::project::CreateProjectInput;
     use crate::services::project::ProjectService;
+
+    #[test]
+    fn purge_promptless_preserves_durable_bot_chats() {
+        let db = Database::new_in_memory().unwrap();
+        db.run_migrations().unwrap();
+        let service = ConversationService::new();
+        let owner = crate::services::moves::chat::ensure_primary(&db).unwrap();
+        let draft = service.create(&db, CreateConversationInput {
+            project_id: None, title: "Abandoned draft".into(),
+            conversation_type: None, business_mode: None, bob_mode: None,
+        }).unwrap();
+        db.connection().execute("UPDATE conversations SET date='2020-01-01T00:00:00Z'", []).unwrap();
+        assert_eq!(service.purge_promptless(&db).unwrap(), 1);
+        assert!(service.get_by_id(&db, &draft.id).unwrap().is_none());
+        assert!(service.get_by_id(&db, &owner.conversation_id).unwrap().is_some());
+        assert_eq!(owner.conversation_id, crate::services::moves::chat::ensure_primary(&db).unwrap().conversation_id);
+    }
 
     #[test]
     fn format_block_is_none_when_empty() {
@@ -1352,6 +1378,48 @@ mod tests {
     }
 
     #[test]
+    fn single_step_plan_is_persisted_for_terminal_evaluation() {
+        let db = Database::new_in_memory().expect("db");
+        db.run_migrations().expect("migrations");
+        let service = ConversationService::new();
+        let conversation = service
+            .create(
+                &db,
+                CreateConversationInput {
+                    project_id: None,
+                    title: "Plan à une étape".into(),
+                    conversation_type: None,
+                    business_mode: None,
+                    bob_mode: Some("orchestrator".into()),
+                },
+            )
+            .expect("conversation");
+
+        assert!(service
+            .save_plan_activity(
+                &db,
+                &conversation.id,
+                "tool_finished",
+                Some("Updating plan"),
+                Some("Todos: Vérifier"),
+                Some("todo_write"),
+                &serde_json::json!({ "todos": [
+                    {"id": "verify", "content": "Vérifier", "status": "completed"}
+                ] }),
+            )
+            .expect("save single-step plan"));
+
+        let restored = service
+            .get_by_id(&db, &conversation.id)
+            .expect("read plan")
+            .expect("conversation");
+        assert_eq!(
+            restored.plan_activities.pointer("/0/payload/todos/0/status"),
+            Some(&serde_json::json!("completed")),
+        );
+    }
+
+    #[test]
     fn current_context_summary_is_bounded_and_replaces_previous_value() {
         let db = Database::new_in_memory().expect("db");
         db.run_migrations().expect("migrations");
@@ -1538,7 +1606,9 @@ mod tests {
     #[test]
     fn import_from_backup_merges_missing_conversations() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let backup_path = temporary.path().join("bob-work-automatic-20260910T172120Z.sqlite");
+        let backup_path = temporary
+            .path()
+            .join("bob-work-automatic-20260910T172120Z.sqlite");
         let backup_db = Database::new(&backup_path).expect("backup database");
         backup_db.run_migrations().expect("backup migrations");
         let conversations = ConversationService::new();
@@ -1601,17 +1671,12 @@ mod tests {
             return;
         };
         let backup_dir = home.join("Library/Application Support/com.bobwork.desktop/backups");
-        let Some(backup_path) = std::fs::read_dir(&backup_dir)
-            .ok()
-            .and_then(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .find(|path| {
-                        path.extension().and_then(|value| value.to_str()) == Some("sqlite")
-                    })
-            })
-        else {
+        let Some(backup_path) = std::fs::read_dir(&backup_dir).ok().and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().and_then(|value| value.to_str()) == Some("sqlite"))
+        }) else {
             return;
         };
 

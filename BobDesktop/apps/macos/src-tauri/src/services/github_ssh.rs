@@ -58,10 +58,7 @@ pub fn probe_github_ssh_auth() -> AppResult<GitHubSshAuth> {
             )
         })?;
 
-    Ok(GitHubSshAuth {
-        username,
-        gh_token,
-    })
+    Ok(GitHubSshAuth { username, gh_token })
 }
 
 fn parse_github_ssh_username(message: &str) -> Option<String> {

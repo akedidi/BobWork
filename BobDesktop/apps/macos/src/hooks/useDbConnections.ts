@@ -41,7 +41,9 @@ export function useDbConnections({ setStatus }: { setStatus: (s: string) => void
     setTestBusy(id)
     try {
       const result = await testDbConnection(id)
-      setStatus(result.ok ? `${name} : ${result.message}` : `${name} — échec : ${result.message}`)
+      setStatus(result.ok
+        ? t('integrations.dbTestOk', { name, message: result.message })
+        : t('integrations.dbTestFailed', { name, message: result.message }))
       await load()
     } catch (error) {
       setStatus(errorMessage(error))

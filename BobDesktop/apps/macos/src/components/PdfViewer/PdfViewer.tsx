@@ -5,12 +5,14 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import './PdfViewer.css'
+import { useT } from '../../i18n'
 
 /** One local PDF.js engine for conversation cards and the workspace panel. */
 export function PdfViewer({ path, title, onOpen, zoom, onZoomChange }: {
   path: string; title: string; onOpen?: () => void
   zoom?: number; onZoomChange?: (zoom: number) => void
 }) {
+  const t = useT()
   const container = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const textLayer = useRef<HTMLDivElement>(null)
@@ -61,7 +63,7 @@ export function PdfViewer({ path, title, onOpen, zoom, onZoomChange }: {
       task = loading
       const pdf = await loading.promise
       if (!disposed) setDocument(pdf)
-    })().catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : 'Impossible de charger le PDF') })
+    })().catch(reason => { if (!disposed) setError(reason instanceof Error ? reason.message : t('pdf.loadFailed')) })
     return () => { disposed = true; void task?.destroy().catch(() => {}) }
   }, [path, visible])
 
@@ -94,7 +96,7 @@ export function PdfViewer({ path, title, onOpen, zoom, onZoomChange }: {
       await Promise.all([renderingTask.promise, textRendering.render()])
       if (!disposed) setRendering(false)
     })().catch(reason => {
-      if (!disposed) { setRendering(false); setError(reason instanceof Error ? reason.message : 'Impossible d’afficher cette page') }
+      if (!disposed) { setRendering(false); setError(reason instanceof Error ? reason.message : t('pdf.renderFailed')) }
     })
     return () => { disposed = true; renderTask?.cancel(); layer?.cancel() }
   }, [document, page, scale, width])

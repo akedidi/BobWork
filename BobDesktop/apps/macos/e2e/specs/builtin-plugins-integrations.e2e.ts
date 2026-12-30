@@ -23,7 +23,7 @@ const MCP_HUB_SCRIPT = resolve(import.meta.dirname, '..', 'fixtures', 'mcp-integ
 const BUILTIN_PLUGINS = [
   {
     label: 'Documents',
-    token: '@plugin:builtin-documents',
+    token: '@plugin:bob-work-documents',
     iconClass: 'plugin-icon--document',
     marker: 'USE_BUILTIN_DOCUMENTS_PLUGIN_E2E',
     success: 'Plugin Documents utilisé',
@@ -31,7 +31,7 @@ const BUILTIN_PLUGINS = [
   },
   {
     label: 'Docling',
-    token: /@plugin:builtin-docling|@skill:bob-work-docling/,
+    token: /@plugin:bob-work-docling|@skill:bob-work-docling/,
     iconClass: 'plugin-icon--docling',
     marker: 'USE_BUILTIN_DOCLING_PLUGIN_E2E',
     success: 'Plugin Docling utilisé',
@@ -39,7 +39,7 @@ const BUILTIN_PLUGINS = [
   },
   {
     label: 'Microsoft Word',
-    token: /@plugin:builtin-word|@skill:bob-work-microsoft-word/,
+    token: /@plugin:bob-work-microsoft-word|@skill:bob-work-microsoft-word/,
     iconClass: 'plugin-icon--word',
     marker: 'USE_BUILTIN_WORD_PLUGIN_E2E',
     success: 'Plugin Microsoft Word utilisé',
@@ -47,7 +47,7 @@ const BUILTIN_PLUGINS = [
   },
   {
     label: 'Microsoft Excel',
-    token: /@plugin:builtin-excel|@skill:bob-work-microsoft-excel/,
+    token: /@plugin:bob-work-microsoft-excel|@skill:bob-work-microsoft-excel/,
     iconClass: 'plugin-icon--excel',
     marker: 'USE_BUILTIN_EXCEL_PLUGIN_E2E',
     success: 'Plugin Microsoft Excel utilisé',
@@ -55,7 +55,7 @@ const BUILTIN_PLUGINS = [
   },
   {
     label: 'Microsoft PowerPoint',
-    token: /@plugin:builtin-powerpoint|@skill:bob-work-microsoft-powerpoint/,
+    token: /@plugin:bob-work-microsoft-powerpoint|@skill:bob-work-microsoft-powerpoint/,
     iconClass: 'plugin-icon--powerpoint',
     marker: 'USE_BUILTIN_POWERPOINT_PLUGIN_E2E',
     success: 'Plugin Microsoft PowerPoint utilisé',
@@ -63,7 +63,7 @@ const BUILTIN_PLUGINS = [
   },
   {
     label: 'Microsoft OneNote',
-    token: /@plugin:builtin-onenote|@skill:bob-work-microsoft-onenote/,
+    token: /@plugin:bob-work-microsoft-onenote|@skill:bob-work-microsoft-onenote/,
     iconClass: 'plugin-icon--onenote',
     marker: 'USE_BUILTIN_ONENOTE_PLUGIN_E2E',
     success: 'Plugin Microsoft OneNote utilisé',
@@ -89,12 +89,12 @@ describe('Bob Work — plugins intégrés, intégrations OAuth et MCP connus', (
     await clickSidebar('Plugins')
     for (const plugin of BUILTIN_PLUGINS) {
       await expect($(`strong=${plugin.label}`)).toBeDisplayed()
-      const row = $(`//div[contains(@class, "skill-list-row")][contains(., "${plugin.label}")]`)
+      const row = $(`//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "${plugin.label}")]`)
       await expect(row.$(`.${plugin.iconClass}`)).toBeDisplayed()
     }
     await expect($('strong=Microsoft OneNote')).toBeDisplayed()
     await expect($('strong=CTO Investissements')).toBeDisplayed()
-    const ctoRow = $('//div[contains(@class, "skill-list-row")][contains(., "CTO Investissements")]')
+    const ctoRow = $('//*[contains(concat(" ", normalize-space(@class), " "), " skill-list-row ")][contains(., "CTO Investissements")]')
     expect(await ctoRow.getText()).not.toContain('Intégré')
   })
 

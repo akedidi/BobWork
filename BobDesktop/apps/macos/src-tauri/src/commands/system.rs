@@ -2,8 +2,8 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::services::chrome_mcp::{ChromeMcpService, MacosChromeControlStatus};
 use crate::services::computer_use_mcp::{ComputerUseMcpService, MacosComputerUseStatus};
-use crate::services::orca_cli::{OrcaCliService, OrcaCliStatus};
 use crate::services::notify::{AppNotificationEvent, NotificationInbox};
+use crate::services::orca_cli::{OrcaCliService, OrcaCliStatus};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tauri::{AppHandle, Manager, State};
@@ -82,7 +82,10 @@ pub async fn export_database_backup(
             "The destination file must end with .sqlite".into(),
         ));
     }
-    if let Some(parent) = destination.parent().filter(|path| !path.as_os_str().is_empty()) {
+    if let Some(parent) = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+    {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::copy(&source, destination)?;
@@ -94,6 +97,8 @@ pub async fn export_database_backup(
 pub struct AppInfo {
     pub app_name: String,
     pub app_version: String,
+    pub build_id: String,
+    pub build_timestamp_ms: u64,
     pub tauri_version: String,
     pub os: String,
     pub arch: String,
@@ -118,6 +123,8 @@ pub async fn get_app_info(app: AppHandle) -> Result<AppInfo, AppError> {
     Ok(AppInfo {
         app_name: crate::app_identity::app_display_name(),
         app_version: app.package_info().version.to_string(),
+        build_id: env!("BOB_WORK_BUILD_ID").to_string(),
+        build_timestamp_ms: env!("BOB_WORK_BUILD_TIMESTAMP_MS").parse().expect("valid build timestamp"),
         tauri_version: "2.x".to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
@@ -468,23 +475,20 @@ pub async fn export_diagnostics(
 }
 
 #[tauri::command]
-pub async fn get_chrome_control_status(app: AppHandle) -> Result<MacosChromeControlStatus, AppError> {
+pub async fn get_chrome_control_status() -> Result<MacosChromeControlStatus, AppError> {
     let app_name = crate::app_identity::app_display_name();
     tokio::task::spawn_blocking(move || {
         #[cfg(all(target_os = "macos", not(feature = "e2e")))]
         {
             let mut status = ChromeMcpService::new().mcp_status(&app_name);
             let (automation, automation_message) =
-                crate::macos_applescript_bridge::probe_chrome_automation_on_main_thread(
-                    &app, &app_name,
-                );
+                crate::macos_permissions::chrome_automation_permission_status_for_app(&app_name);
             status.automation = automation;
             status.automation_message = automation_message;
             status
         }
         #[cfg(not(all(target_os = "macos", not(feature = "e2e"))))]
         {
-            let _ = &app;
             ChromeMcpService::new().status_for_app(&app_name)
         }
     })
@@ -493,17 +497,14 @@ pub async fn get_chrome_control_status(app: AppHandle) -> Result<MacosChromeCont
 }
 
 #[tauri::command]
-pub async fn get_computer_use_status(app: AppHandle) -> Result<MacosComputerUseStatus, AppError> {
+pub async fn get_computer_use_status() -> Result<MacosComputerUseStatus, AppError> {
     tokio::task::spawn_blocking(move || {
         #[cfg(all(target_os = "macos", not(feature = "e2e")))]
         {
-            let runtime =
-                crate::macos_applescript_bridge::probe_system_events_on_main_thread(&app);
-            ComputerUseMcpService::new().status_with_runtime(runtime)
+            ComputerUseMcpService::new().passive_status()
         }
         #[cfg(not(all(target_os = "macos", not(feature = "e2e"))))]
         {
-            let _ = &app;
             ComputerUseMcpService::new().status()
         }
     })

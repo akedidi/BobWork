@@ -67,6 +67,7 @@ impl ArtifactRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn get(
         &self,
         db: &Database,
@@ -129,11 +130,11 @@ mod tests {
         );
         manager.seed_registry(&db).unwrap();
         let runtime_path = root.path().join("runtimes/external/qiskit/test");
-        std::fs::create_dir_all(&runtime_path).unwrap();
-        std::fs::write(runtime_path.join("runtime.json"), b"{}").unwrap();
+        std::fs::create_dir_all(runtime_path.join("python")).unwrap();
+        std::fs::write(runtime_path.join("runtime.json"), br#"{"runtimeId":"external.qiskit","version":"test","managedBy":"bob-work","pythonMode":"shared"}"#).unwrap();
         db.connection()
             .execute(
-                "UPDATE runtime_registry SET status='installed',install_path=?1
+                "UPDATE runtime_registry SET status='installed',install_path=?1,installed_version='test'
                  WHERE runtime_id='external.qiskit'",
                 params![runtime_path.to_string_lossy()],
             )

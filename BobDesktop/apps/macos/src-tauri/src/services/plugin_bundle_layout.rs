@@ -6,54 +6,6 @@ use std::path::{Component, Path};
 
 const ALLOWED_ROOTS: &[&str] = &["scripts", "bin", "vendor", "mcp", "skills"];
 
-/// Human-readable schema injected into plugin-creation prompts.
-pub fn protocol_section() -> &'static str {
-    r#"## Runtime Architecture V2 (l’application décide des chemins)
-Un plugin déclare des capacités ; il ne choisit jamais un chemin d’installation, ne modifie jamais le PATH global et ne télécharge jamais lui-même un exécutable.
-
-Classification obligatoire :
-- capacité générique réutilisable (`python`, `visualization`, `diagram`, `artifact`) → `sharedCapabilities`
-- framework lourd optionnel géré par Bob Work → `externalRuntimes`
-- dépendance propre au plugin, distribuée depuis une source approuvée → `privateDependencies`
-
-Le Runtime Manager résout ensuite les handles physiques. Le modèle ne reçoit ni la responsabilité de choisir un chemin, ni celle d’exécuter `pip install`, `npm i -g`, `brew install`, `curl` ou un téléchargement arbitraire.
-
-Schéma privé autorisé, créé et validé par Bob Work :
-
-```
-~/.bob/skills/<slug>/
-  SKILL.md
-  .bob-work-plugin.json
-  scripts/                      # wrappers uniquement (python3, bash, sh, zsh, node)
-  bin/                          # petits lanceurs privés explicitement déclarés
-  vendor/<outil>/<version>/bin/ # binaire privé épinglé, approuvé et vérifié
-  vendor/<outil>/<version>/     # JAR, npm pack, wheels Python
-  mcp/                          # serveur MCP stdio du plugin
-  skills/                       # skills imbriqués (SKILL.md)
-```
-
-Déclaration selon le type :
-- Wrapper CLI Python / shell / Node → `scripts/<outil>_runtime.py` (ou `.sh` / `.js`)
-- Binaire privé approuvé → `vendor/<outil>/<version>/bin/<exe>`, déclaré avec version, plateforme, architecture, source et SHA-256.
-- CLI Node packagée → `vendor/<paquet>/<version>/` + wrapper `scripts/`
-- Paquets Python privés → couche `python/` isolée ; ne jamais muter le Python partagé.
-- MCP local → `mcp/`
-- `privateDependencies[].entrypoint` = chemin relatif sûr dans ce schéma.
-- `permissions` déclare au minimum `command.execute` pour un processus, `network.request` pour le réseau, et les permissions fichiers réellement nécessaires.
-
-Contrat d'import exact pour `.bob-work-plugin.json` :
-- `category` vaut exclusivement `recipe`, `integration` ou `executable`. Utilise `executable` dès que le plugin lance un script, une CLI, un MCP local ou un binaire. La portée personnelle est portée par Bob Work ; `personal` n'est jamais une catégorie.
-- `permissions` est un tableau d'objets, par exemple `[{ "type": "command.execute" }]`, jamais un tableau de chaînes.
-- `entrypoints` est un tableau d'objets `{ "name": "bonjour", "runtime": "sh", "path": "scripts/bonjour.sh" }`.
-- Les seuls runtimes d'entrypoint acceptés sont `python3`, `bash`, `sh`, `zsh`, `node` et `binary`.
-- Un entrypoint utilise toujours `runtime` + `path`. Les clés `type`, `command` et `args` ne font pas partie de ce contrat.
-- Chaque `path` est relatif au bundle, se trouve sous `scripts/`, `bin/`, `vendor/`, `mcp/` ou `skills/`, existe réellement et n'est pas un lien symbolique.
-
-Avant d'annoncer la réussite, relis le manifeste avec ces règles exactes, vérifie chaque fichier référencé et exécute chaque entrypoint local avec succès. Ne qualifie jamais le bundle de « validé » si une catégorie, permission, clé d'entrypoint ou cible ne respecte pas ce contrat.
-
-Bob Work exécute le chemin absolu résolu avec un environnement minimal. Le plugin A ne voit jamais le runtime privé du plugin B. Les moteurs partagés (D2, Mermaid, Graphviz, ECharts, Plotly, Three.js) ne doivent pas être recopiés dans un plugin."#
-}
-
 pub fn validate_entrypoint_path(runtime: &str, relative: &str) -> AppResult<()> {
     let path = Path::new(relative);
     if path.is_absolute()

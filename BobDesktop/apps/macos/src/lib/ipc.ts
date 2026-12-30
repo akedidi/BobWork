@@ -21,6 +21,7 @@ import type {
   PluginExtensionStatus,
   PluginMcpStatus,
   PluginMcpTestResult,
+  PluginSkillText,
   PluginResourceStatus,
   Approval,
   ResolveApprovalInput,
@@ -36,6 +37,7 @@ import type {
   ScheduleRun,
   CreateScheduleInput,
   ShellProfile,
+  BobInstallationStatus,
   BobMode,
   ModeCatalogEntry,
   TaskDetail,
@@ -58,7 +60,53 @@ import type {
   BobSlashCommand,
   PersistentMemory,
   CreateMemoryInput,
+  CapabilityPack,
+  WorkflowGraph,
+  WorkflowRun,
 } from '@bob-work/shared-types';
+
+export interface InstalledCapabilityPack {
+  schemaVersion: number;
+  packId: string;
+  packVersion: string;
+  source: string;
+  resolvedRef: string;
+  commit?: string;
+  installedAt: string;
+  profile: string;
+  adapter: string;
+  enabled: boolean;
+  components: CapabilityPack['components'];
+  dependencies?: string[];
+  permissions?: string[];
+  warnings?: string[];
+  files: Array<{ path: string; sha256: string; owner: string; projection?: string }>;
+  projections: Array<{ componentId: string; path: string; files: Array<{ path: string; sha256: string; owner: string }> }>;
+}
+
+export interface CapabilityPackHealth {
+  packId: string;
+  installed: boolean;
+  healthy: boolean;
+  enabled?: boolean;
+  commit?: string;
+  missing: string[];
+  modified: string[];
+  brokenProjections?: string[];
+}
+
+export interface CapabilityPackPlan {
+  operation: string;
+  pack: CapabilityPack;
+  destination: string;
+  fileCount: number;
+  totalBytes: number;
+  executableFiles: string[];
+  sensitivePermissions: string[];
+  selectedComponentCount: number;
+  excludedComponentCount: number;
+  dryRun: boolean;
+}
 
 // ── Bob Commands ─────────────────────────────────────────────
 
@@ -67,6 +115,17 @@ export const detectBob = () =>
 
 export const getBobAuthSnapshot = () =>
   invoke<BobAuthSnapshot>('get_bob_auth_snapshot');
+
+export interface BobConnectionStatus {
+  native: { state: 'authenticated' | 'required' | 'reconnect_required' | 'unavailable' | 'unsupported'; sharedStorage: 'ibm_encrypted_shared' | 'legacy_ibm' | 'none'; loginSupported: boolean; logoutTransport: string; protectedAccess?: boolean | null }
+  automationReady: boolean
+  automationSource: 'vault' | 'environment' | 'none'
+  automationIssue?: string
+}
+export const getBobConnectionStatus = (force = false) => invoke<BobConnectionStatus>('get_bob_connection_status', { force });
+export const connectBobNative = () => invoke<BobConnectionStatus>('connect_bob_native');
+export const cancelBobNativeLogin = () => invoke<void>('cancel_bob_native_login');
+export const disconnectBobNative = () => invoke<string>('disconnect_bob_native');
 
 
 export const getBobCapabilities = () =>
@@ -102,6 +161,10 @@ export const sendMessage = (params: {
   resumeTaskId?: string;
   approvedPluginIds?: string[];
   taskApproval?: import('@bob-work/shared-types').TaskApprovalSettings;
+  agentProvider?: 'bob' | 'ica' | string;
+  icaModel?: string;
+  icaReasoningEffort?: string;
+  icaEndpointKind?: 'ica' | 'ollama' | 'custom';
 }) => invoke<{ sessionId: string; taskId: string; userMessageId: string; awaitingApproval?: boolean; contextCondensed?: boolean }>('send_message', {
   conversationId: params.conversationId,
   message: params.message,
@@ -111,10 +174,32 @@ export const sendMessage = (params: {
   resumeTaskId: params.resumeTaskId,
   approvedPluginIds: params.approvedPluginIds,
   taskApproval: params.taskApproval,
+  agentProvider: params.agentProvider,
+  icaModel: params.icaModel,
+  icaReasoningEffort: params.icaReasoningEffort,
+  icaEndpointKind: params.icaEndpointKind,
 });
 
 export const stopTask = (sessionId: string) =>
   invoke<void>('stop_task', { sessionId });
+
+export const setBobSessionMode = (sessionId: string, mode: string) =>
+  invoke<void>('set_bob_session_mode', { sessionId, mode });
+
+export const answerBobAcpInput = (sessionId: string, requestId: string, text: string) =>
+  invoke<void>('answer_bob_acp_input', { sessionId, requestId, text });
+
+export interface CodeReviewOptions { references: string[]; defaultReference: string; currentBranch: string }
+export interface ReviewFinding { path: string; line: number; endLine?: number; side: 'old' | 'new'; severity: 'error' | 'warning' | 'info'; title: string; body: string }
+export interface ReviewFile { path: string; oldPath?: string; oldText?: string; newText?: string; oldRanges: [number, number][]; newRanges: [number, number][] }
+export interface CodeReview { id: string; reference: string; baseCommit: string; headCommit: string; includeUncommitted: boolean; files: ReviewFile[]; findings: ReviewFinding[]; skipped: string[]; rejectedFindings: number }
+export interface RestorePreview { id: string; messageId: string; draft: string; files: { path: string; changeType: 'delete' | 'recreate' | 'restore'; conflict: boolean; reason?: string }[]; available: boolean; reason?: string; messagesToRemove: number; recoveryDirectory: string }
+export interface RestoreResult { draft: string; mode?: string; attachmentPaths?: string[]; restoredFiles: number; deletedMessages: number; recoveryDirectory: string }
+export const getCodeReviewOptions = (conversationId: string) => invoke<CodeReviewOptions>('get_code_review_options', { conversationId });
+export const runCodeReview = (conversationId: string, reference: string, includeUncommitted: boolean, requestId: string) => invoke<CodeReview>('run_code_review', { conversationId, reference, includeUncommitted, requestId });
+export const getRestoreTargets = (conversationId: string) => invoke<string[]>('get_restore_targets', { conversationId });
+export const previewConversationRestore = (conversationId: string, messageId: string) => invoke<RestorePreview>('preview_conversation_restore', { conversationId, messageId });
+export const applyConversationRestore = (conversationId: string, planId: string) => invoke<RestoreResult>('apply_conversation_restore', { conversationId, planId });
 
 // ── Project Commands ─────────────────────────────────────────
 
@@ -233,6 +318,7 @@ export const requestNotificationAuthorization = () =>
   invoke<NotificationAuthState>('request_notification_authorization');
 
 export interface NotificationOpenTarget {
+  route?: string | null
   conversationId?: string | null
   taskId?: string | null
 }
@@ -294,6 +380,9 @@ export const getPlugins = () => invoke<Plugin[]>('get_plugins');
 
 export const getPlugin = (id: string) => invoke<Plugin | null>('get_plugin', { id });
 
+export const getPluginPackagePath = (pluginId: string) =>
+  invoke<string>('get_plugin_package_path', { pluginId });
+
 export const createPlugin = (input: CreatePluginInput) =>
   invoke<Plugin>('create_plugin', { input });
 
@@ -312,8 +401,59 @@ export const uninstallPlugin = (pluginId: string) =>
 export const togglePlugin = (pluginId: string, enabled: boolean) =>
   invoke<void>('toggle_plugin', { pluginId, enabled });
 
+export const getCapabilityPacks = () =>
+  invoke<InstalledCapabilityPack[]>('get_capability_packs');
+
+export const inspectCapabilityPack = (source: string) =>
+  invoke<CapabilityPack>('inspect_capability_pack', { source });
+
+export const planCapabilityPack = (source: string, profile = 'core') =>
+  invoke<CapabilityPackPlan>('plan_capability_pack', { source, profile });
+
+export const planCapabilityPackUpgrade = (packId: string) =>
+  invoke<CapabilityPackPlan>('plan_capability_pack_upgrade', { packId });
+
+export const installCapabilityPack = (source: string, profile = 'core', approveSensitive = false) =>
+  invoke<InstalledCapabilityPack>('install_capability_pack', { source, profile, approveSensitive });
+
+export const upgradeCapabilityPack = (packId: string, approveSensitive = false) =>
+  invoke<InstalledCapabilityPack>('upgrade_capability_pack', { packId, approveSensitive });
+
+export const activateCapabilityPackMcp = (packId: string, approved: boolean) =>
+  invoke<PluginMcpStatus[]>('activate_capability_pack_mcp', { packId, approved });
+
+export const deactivateCapabilityPackMcp = (packId: string) =>
+  invoke<void>('deactivate_capability_pack_mcp', { packId });
+
+export const toggleCapabilityPack = (packId: string, enabled: boolean) =>
+  invoke<InstalledCapabilityPack>('toggle_capability_pack', { packId, enabled });
+
+export const doctorCapabilityPack = (packId: string) =>
+  invoke<CapabilityPackHealth>('doctor_capability_pack', { packId });
+
+export const removeCapabilityPack = (packId: string) =>
+  invoke<{ operation: string; removed: string | false }>('remove_capability_pack', { packId });
+
+export const getCapabilityWorkflowGraph = (componentId: string) =>
+  invoke<WorkflowGraph>('get_capability_workflow_graph', { componentId });
+
+export const runCapabilityWorkflow = (componentId: string, input: unknown = {}) =>
+  invoke<WorkflowRun>('run_capability_workflow', { componentId, input });
+
+export const getCapabilityWorkflowRun = (runId: string) =>
+  invoke<WorkflowRun>('get_capability_workflow_run', { runId });
+
+export const resumeCapabilityWorkflow = (runId: string, approved: boolean) =>
+  invoke<WorkflowRun>('resume_capability_workflow', { runId, approved });
+
+export const cancelCapabilityWorkflow = (runId: string) =>
+  invoke<WorkflowRun>('cancel_capability_workflow', { runId });
+
 export const getPluginMcpStatus = (pluginId: string) =>
   invoke<PluginMcpStatus[]>('get_plugin_mcp_status', { pluginId });
+
+export const getPluginSkills = (pluginId: string) =>
+  invoke<PluginSkillText[]>('get_plugin_skills', { pluginId });
 
 export const testPluginMcp = (pluginId: string) =>
   invoke<PluginMcpTestResult[]>('test_plugin_mcp', { pluginId });
@@ -387,6 +527,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   computerUseEnabled: false,
   chromeControlEnabled: false,
   sandboxMode: false,
+  bobSandboxEngine: 'macos',
   crossConversationContext: false,
   persistentMemoryEnabled: false,
   persistentMemoryEngine: 'local',
@@ -395,7 +536,19 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   mcpGatewayTools: [],
   autoCondenseEnabled: true,
   autoCondenseThreshold: 0.85,
+  contextHotBudgetTokens: 6000,
+  contextMemoryBudgetTokens: 3000,
+  contextAgentStateBudgetTokens: 1500,
+  contextReserveCompletionTokens: 4096,
   locationEnabled: false,
+  agentProvider: 'bob',
+  icaApiUrl: 'https://api.servicesessentials.ibm.com/v1',
+  icaEndpointKind: 'ica',
+  icaProfiles: {},
+  icaDefaultModel: '',
+  icaReasoningEffort: 'medium',
+  icaKnownModels: [],
+  icaVerifiedUrl: '',
 }
 
 /** In-memory settings so Settings UI can paint without waiting on IPC. */
@@ -432,9 +585,69 @@ export const warmSettingsCache = () => {
 }
 
 export const updateSettings = async (settings: AppSettings) => {
-  await invoke<void>('update_settings', { settings })
+  // Optimistic cache: Rust emits `settings-updated` during the invoke, and
+  // listeners call getSettings() before this promise resolves. Without this,
+  // ICA→Bob switches briefly (or stuck) keep reading agentProvider=ica.
   cachedSettings = settings
+  await invoke<void>('update_settings', { settings })
 }
+
+export type AgentProvider = 'bob' | 'ica'
+export type IcaReasoningEffort = 'low' | 'medium' | 'high'
+
+export interface IcaStatus {
+  ready: boolean
+  keyPresent: boolean
+  apiUrl: string
+  defaultModel: string
+  reasoningEffort: IcaReasoningEffort | string
+  models: string[]
+  verifiedUrl?: string
+  modelWindows?: Record<string, number>
+}
+
+export interface IcaModelUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  requests: number
+}
+
+export interface IcaUsageSnapshot {
+  available: boolean
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  requests: number
+  byModel?: Record<string, IcaModelUsage>
+  capturedAt?: string
+  message: string
+  remainingTokens?: number | null
+  totalQuota?: number | null
+  unit?: string
+}
+
+export interface IcaPredictionResult {
+  ok: boolean
+  message: string
+  models: string[]
+  defaultModel?: string
+  sample?: string
+  verifiedUrl?: string
+  modelWindows?: Record<string, number>
+}
+
+export const getIcaStatus = (kind?: 'ica' | 'ollama' | 'custom') => invoke<IcaStatus>('get_ica_status', { kind })
+
+export const getIcaUsage = () => invoke<IcaUsageSnapshot>('get_ica_usage')
+
+export const listIcaModels = () => invoke<string[]>('list_ica_models')
+
+export const testIcaPrediction = (input?: {
+  apiUrl?: string
+  apiKey?: string
+  model?: string
+}) => invoke<IcaPredictionResult>('test_ica_prediction', { input: input ?? null })
 
 export const getMemories = () => invoke<PersistentMemory[]>('get_memories')
 export const createMemory = (input: CreateMemoryInput) => invoke<PersistentMemory>('create_memory', { input })
@@ -454,10 +667,107 @@ export const getRemoteControlStatus = () =>
 export const restartRemoteControl = () =>
   invoke<RemoteControlStatus>('restart_remote_control')
 
+export interface TelegramRemoteStatus {
+  enabled: boolean
+  tokenConfigured: boolean
+  botUsername?: string | null
+  pairedUser?: string | null
+  state: string
+  error?: string | null
+}
+export const getTelegramRemoteStatus = () => invoke<TelegramRemoteStatus>('get_telegram_remote_status')
+export const saveTelegramRemoteToken = (token: string) => invoke<TelegramRemoteStatus>('save_telegram_remote_token', { token })
+export const setTelegramRemoteEnabled = (enabled: boolean) => invoke<TelegramRemoteStatus>('set_telegram_remote_enabled', { enabled })
+export const createTelegramRemotePairing = () => invoke<{ code: string; url: string; expiresInSeconds: number }>('create_telegram_remote_pairing')
+export const disconnectTelegramRemote = () => invoke<TelegramRemoteStatus>('disconnect_telegram_remote')
+export const setTelegramRemoteLogo = () => invoke<void>('set_telegram_remote_logo')
+
+export type MovesSettings = {
+  enabled: boolean
+  instructions: string
+  autonomy: string
+  includeTasks: boolean
+  includeProjects: boolean
+  includeConversations: boolean
+  includeMemory: boolean
+  includeIntegrations: boolean
+  projectIds: string[]
+  dailyEvaluationLimit: number
+  dailyMoveLimit: number
+  tipDailyLimit?: number
+  minimumConfidence: number
+  quietHoursEnabled: boolean
+  quietStartHour: number
+  quietEndHour: number
+  timezone: string
+  notifications: boolean
+  remindersEnabled: boolean
+  approvalReminderMinutes: number
+  blockerReminderMinutes: number
+  reminderDailyLimit: number
+  projectIdeasEnabled: boolean
+  cloudAlwaysOnOptIn?: boolean
+  jobWatchEnabled?: boolean
+  revision: number
+}
+
+export type MovesTelemetryDay = {
+  day: string
+  quietEvaluations: number
+  proposals: number
+  tips: number
+  digests: number
+  silences: number
+}
+
+export type MoveGoalInput = {
+  title: string
+  instruction: string
+  projectId?: string | null
+  enabled: boolean
+}
+
+export type MoveGoal = MoveGoalInput & {
+  id: string
+  createdAt: string
+}
+
+export type MoveCard = {
+  id: string
+  title: string
+  summary: string
+  state: string
+  kind?: string
+  priority?: string
+  goalId?: string | null
+  updatedAt?: string
+  createdAt?: string
+}
+
+export type MovesSnapshot = {
+  settings: MovesSettings
+  goals?: MoveGoal[]
+  moves?: MoveCard[]
+  evaluationsToday?: number
+  movesToday?: number
+  quietNow?: boolean
+  localRuntime?: boolean
+  cloudAlwaysOnAvailable?: boolean
+  telemetryToday?: MovesTelemetryDay
+}
+
+export const getMovesSnapshot = () => invoke<MovesSnapshot>('get_moves')
+export const saveMovesSettings = (input: MovesSettings) =>
+  invoke<MovesSettings>('save_moves_settings', { input })
+export const saveMoveGoal = (id: string | null, input: MoveGoalInput) =>
+  invoke<MoveGoal>('save_move_goal', { id, input })
+export const deleteMoveGoal = (id: string) =>
+  invoke<void>('delete_move_goal', { id })
+
 // ── System Commands ───────────────────────────────────────────
 
 export const getAppInfo = () =>
-  invoke<{ appName: string; appVersion: string; tauriVersion: string; os: string; arch: string; dataDir: string; logDir: string }>('get_app_info');
+  invoke<{ appName: string; appVersion: string; buildId?: string; buildTimestampMs?: number; tauriVersion: string; os: string; arch: string; dataDir: string; logDir: string }>('get_app_info');
 
 export const openDataDir = () => invoke<void>('open_data_dir');
 
@@ -517,7 +827,10 @@ export const checkForUpdates = () => invoke<UpdateCheckResult>('check_for_update
 
 export const installAvailableUpdate = () => invoke<void>('install_available_update')
 
-export const installBobShell = () => invoke<boolean>('install_bob_shell');
+export const getBobInstallationStatus = (checkUpdates = false) =>
+  invoke<BobInstallationStatus>('get_bob_installation_status', { checkUpdates });
+export const installBobShell = (version?: string) => invoke<boolean>('install_bob_shell', { version });
+export const rollbackBobShell = () => invoke<boolean>('rollback_bob_shell');
 export const uninstallBobShell = () => invoke<boolean>('uninstall_bob_shell');
 
 export interface CreatePermissionGrantInput {
@@ -823,3 +1136,14 @@ export const revealInFileManager = (path: string) =>
 /** Convert through Bob Work's shared LaTeX/Pandoc runtimes. The output must be new. */
 export const convertDocument = (sourcePath: string, outputPath: string): Promise<string> =>
   invoke('convert_document', { input: { sourcePath, outputPath } })
+
+// ── Persistent macOS event watchers ───────────────────────────
+export const getWatchers = () => invoke<import('./watchers').Watcher[]>('get_watchers');
+export const getWatcherStatus = () => invoke<import('./watchers').WatcherStatus>('get_watcher_status');
+export const createWatcher = (input: import('./watchers').WatcherInput) => invoke<import('./watchers').Watcher>('create_watcher', { input });
+export const duplicateWatcher = (id: string, name: string) => invoke<import('./watchers').Watcher>('duplicate_watcher', { id, name });
+export const updateWatcher = (id: string, input: import('./watchers').WatcherInput) => invoke<import('./watchers').Watcher>('update_watcher', { id, input });
+export const setWatcherState = (id: string, state: 'active' | 'paused') => invoke<import('./watchers').Watcher>('set_watcher_state', { id, state });
+export const deleteWatcher = (id: string) => invoke<void>('delete_watcher', { id });
+export const getWatcherRuns = (id: string) => invoke<import('./watchers').WatcherRun[]>('get_watcher_runs', { id });
+export const testWatcher = (id: string) => invoke<string>('test_watcher', { id });

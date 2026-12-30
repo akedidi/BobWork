@@ -13,8 +13,9 @@ import { useTransientStatus } from '../hooks/useTransientStatus'
 import { PluginEditorModal } from '../components/Plugins/PluginEditorModal'
 import PluginDetail from '../components/Plugins/PluginDetail'
 import { useAppDialog } from '../components/AppDialog'
+import CapabilityPacksPanel from '../components/Plugins/CapabilityPacksPanel'
 
-type PluginsLocationState = { selectPluginId?: string }
+type PluginsLocationState = { selectPluginId?: string; catalogView?: 'plugins' | 'packs' }
 type OpenIntegrationsOpts = { tab?: string; highlight?: string; provider?: string }
 
 function Empty({ text }: { text: string }) {
@@ -44,6 +45,7 @@ function PluginListRow({
         <PluginIcon icon={resolvePluginIcon(plugin)} size="md" className="skill-row-icon" />
         <span className="skill-row-copy"><strong>{plugin.name}</strong><small>{plugin.description || 'Aucune description'}</small></span>
         <span className="skill-row-badges">
+          <span className="skill-version-badge">v{plugin.version}</span>
           <span className="skill-scope-badge">{pluginKindLabel(plugin)}</span>
         </span>
       </button>
@@ -84,6 +86,7 @@ export default function PluginsView() {
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Plugin | null>(null)
   const [status, setStatus] = useTransientStatus(3000)
+  const [catalogView, setCatalogView] = useState<'plugins' | 'packs'>(locationState?.catalogView ?? 'plugins')
   
   const { form, setForm, resetForm, startPluginChat, startPluginWizard } = usePluginEditor(setFormOpen, setEditing, setStatus)
 
@@ -91,6 +94,10 @@ export default function PluginsView() {
     if (!locationState?.selectPluginId) return
     setSelectedId(locationState.selectPluginId)
   }, [locationState?.selectPluginId])
+
+  useEffect(() => {
+    if (locationState?.catalogView) setCatalogView(locationState.catalogView)
+  }, [locationState?.catalogView])
 
   const selected = plugins.find(plugin => plugin.id === selectedId) ?? null
 
@@ -143,9 +150,11 @@ export default function PluginsView() {
 
     try {
       if (editing) {
-        // Need to pass the original plugin object props if expected by IPC
-        // BUT updatePlugin expects { manifest } in this app version
-        await updatePlugin(editing.id, { name: form.name, version, category: form.category, manifest })
+        await updatePlugin(editing.id, {
+          name: form.name, version, description: form.description,
+          author: editing.author, scope: editing.scope,
+          category: form.category, manifest,
+        })
       }
       setFormOpen(false)
       await reload()
@@ -208,13 +217,18 @@ export default function PluginsView() {
       <div className="topbar titlebar-drag" data-tauri-drag-region>
         <strong>{t('plugins.title')}</strong>
         <div className="titlebar-no-drag" style={{ marginLeft: 'auto', display: 'flex', gap: 7 }}>
-          <button type="button" className="secondary-btn" onClick={() => void importZip()}>Importer .zip</button>
-          <button type="button" className="secondary-btn" onClick={startPluginWizard}>Assistant guidé</button>
-          <button className="btn-primary" onClick={startPluginChat}>+ Nouveau plugin</button>
+          <button type="button" className={catalogView === 'plugins' ? 'btn-primary' : 'secondary-btn'} onClick={() => setCatalogView('plugins')}>{t('plugins.title')}</button>
+          <button type="button" className={catalogView === 'packs' ? 'btn-primary' : 'secondary-btn'} onClick={() => setCatalogView('packs')}>{t('plugins.agenticPacks')}</button>
+          {catalogView === 'plugins' && <>
+            <button type="button" className="secondary-btn" onClick={() => void importZip()}>Importer .zip</button>
+            <button type="button" className="secondary-btn" onClick={startPluginWizard}>{t('plugins.guidedAssistant')}</button>
+            <button className="btn-primary" onClick={startPluginChat}>+ Nouveau plugin</button>
+          </>}
         </div>
       </div>
 
       <div className="extensions-content">
+        {catalogView === 'packs' ? <CapabilityPacksPanel /> : <>
         <LoadErrorBanner error={loadError} onRetry={() => { void reload() }} fallback={t('plugins.loadFailed')} />
         <div className={`skills-workspace ${selected ? 'has-panel' : ''}`}>
           <section className="skills-browser">
@@ -271,6 +285,7 @@ export default function PluginsView() {
             />
           )}
         </div>
+        </>}
       </div>
 
       <PluginEditorModal

@@ -42,6 +42,8 @@ export default function App() {
             <Route path="settings" element={<SettingsView />} />
             <Route path="artifacts" element={<ArtifactGallery />} />
             <Route path="schedules" element={<ScheduleView />} />
+            <Route path="moves/*" element={<Navigate to="/" replace />} />
+            <Route path="watchers" element={<Navigate to="/" replace />} />
             <Route path="skills" element={<ExtensionsView />} />
             <Route path="extensions" element={<Navigate to="/skills" replace />} />
             <Route path="modes" element={<Navigate to="/settings" replace state={{ tab: 'modes' }} />} />

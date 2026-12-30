@@ -107,7 +107,7 @@ pub fn push_notification<R: Runtime>(
     }
     let _ = app.emit("app-notification", &event);
 
-    if let Err(error) = show_system_notification(app, title, &body, conversation_id, task_id) {
+    if let Err(error) = show_system_notification(app, title, &body, conversation_id, task_id, kind) {
         tracing::warn!(
             "System notification failed (check macOS permission): {}",
             error
@@ -121,6 +121,7 @@ fn show_system_notification<R: Runtime>(
     body: &str,
     conversation_id: Option<&str>,
     task_id: Option<&str>,
+    kind: &str,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -131,12 +132,14 @@ fn show_system_notification<R: Runtime>(
             let body = body.to_string();
             let conversation_id = conversation_id.map(str::to_string);
             let task_id = task_id.map(str::to_string);
+            let moves_route = kind == "moves";
             std::thread::spawn(move || {
-                if let Err(error) = crate::macos_notifications::send(
+                if let Err(error) = crate::macos_notifications::send_with_route(
                     &title,
                     &body,
                     conversation_id.as_deref(),
                     task_id.as_deref(),
+                    if moves_route { Some("/moves") } else { None },
                 ) {
                     tracing::warn!("Native macOS notification failed: {}", error);
                 }
@@ -156,7 +159,18 @@ fn show_system_notification<R: Runtime>(
 }
 
 /// Body shown in the sidebar + macOS banner: the assistant reply and/or the error.
+#[cfg(test)]
 pub fn session_notification_body(success: bool, full_output: &str, error: Option<&str>) -> String {
+    session_notification_body_for_provider(success, full_output, error, None)
+}
+
+pub fn session_notification_body_for_provider(
+    success: bool,
+    full_output: &str,
+    error: Option<&str>,
+    agent_provider: Option<&str>,
+) -> String {
+    let ica = agent_provider.is_some_and(|value| crate::services::ica::is_ica_provider(value));
     let reply = collapse_whitespace(full_output);
     let error = error
         .map(collapse_whitespace)
@@ -167,13 +181,18 @@ pub fn session_notification_body(success: bool, full_output: &str, error: Option
             "Bob Shell a renvoyé une erreur."
                 | "Bob a terminé avec une erreur."
                 | "Bob a signalé une erreur."
+                | "L’agent Agno a renvoyé une erreur."
         ) || text.eq_ignore_ascii_case("error")
             || text.eq_ignore_ascii_case("erreur")
     };
 
     if success {
         if reply.is_empty() {
-            "Bob a terminé sans texte de réponse.".into()
+            if ica {
+                "Agno a terminé sans texte de réponse.".into()
+            } else {
+                "Bob a terminé sans texte de réponse.".into()
+            }
         } else {
             reply
         }
@@ -186,7 +205,12 @@ pub fn session_notification_body(success: bool, full_output: &str, error: Option
             (_, false) => reply,
             (Some(err), true) => err.to_string(),
             (None, true) => {
-                "Bob Shell a renvoyé une erreur. Ouvrez le chat ou Tâches pour le détail.".into()
+                if ica {
+                    "L’agent Agno a renvoyé une erreur. Ouvrez le chat pour le détail.".into()
+                } else {
+                    "Bob Shell a renvoyé une erreur. Ouvrez le chat ou Tâches pour le détail."
+                        .into()
+                }
             }
         }
     }
@@ -196,23 +220,30 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn notify_task_finished<R: Runtime>(
+fn session_notification_title(success: bool, ica: bool) -> &'static str {
+    if success {
+        // Bob is the product identity shown to the user. ICA/Agno is an
+        // implementation detail and must never replace Bob in the title.
+        "Réponse de Bob"
+    } else if ica {
+        "Erreur ICA"
+    } else {
+        "Erreur Bob Shell"
+    }
+}
+
+pub fn notify_task_finished_for_provider<R: Runtime>(
     app: &AppHandle<R>,
     success: bool,
     full_output: &str,
     error: Option<&str>,
     task_id: Option<&str>,
     conversation_id: Option<&str>,
+    agent_provider: Option<&str>,
 ) {
-    let title = if success {
-        "Réponse de Bob"
-    } else {
-        "Erreur Bob Shell"
-    };
-    let body = session_notification_body(success, full_output, error);
-    if body.trim().is_empty() {
-        return;
-    }
+    let ica = agent_provider.is_some_and(|value| crate::services::ica::is_ica_provider(value));
+    let title = session_notification_title(success, ica);
+    let body = session_notification_body_for_provider(success, full_output, error, agent_provider);
     // Success respects « Notifier quand une tâche se termine ».
     // Failures always notify when the master notifications toggle is on.
     push_notification(
@@ -220,7 +251,11 @@ pub fn notify_task_finished<R: Runtime>(
         title,
         &body,
         if success {
-            "bob_completed"
+            if ica {
+                "ica_completed"
+            } else {
+                "bob_completed"
+            }
         } else {
             "task_failed"
         },
@@ -249,7 +284,10 @@ pub fn notify_approval_required<R: Runtime>(
 
 #[cfg(test)]
 mod tests {
-    use super::{session_notification_body, AppNotificationEvent, NotificationInbox};
+    use super::{
+        session_notification_body, session_notification_body_for_provider,
+        session_notification_title, AppNotificationEvent, NotificationInbox,
+    };
 
     #[test]
     fn success_uses_reply_text() {
@@ -276,6 +314,18 @@ mod tests {
             Some("Bob Shell a renvoyé une erreur."),
         );
         assert_eq!(body, "Erreur API : quota dépassé.");
+    }
+
+    #[test]
+    fn agno_empty_success_uses_agno_copy() {
+        let body = session_notification_body_for_provider(true, "  ", None, Some("ica"));
+        assert_eq!(body, "Agno a terminé sans texte de réponse.");
+    }
+
+    #[test]
+    fn successful_notification_title_always_names_bob() {
+        assert_eq!(session_notification_title(true, false), "Réponse de Bob");
+        assert_eq!(session_notification_title(true, true), "Réponse de Bob");
     }
 
     #[test]

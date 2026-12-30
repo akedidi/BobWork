@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { executionPlanFromActivities, executionPlanProgress } from './executionPlan'
+import { executionPlanFromActivities, executionPlanProgress, type PlanActivity } from './executionPlan'
 
 describe('execution plan activity parsing', () => {
   it('uses the latest update_todo_list snapshot and normalizes statuses', () => {
@@ -112,5 +112,60 @@ describe('execution plan activity parsing', () => {
     ])
 
     expect(plan?.steps.map(step => step.status)).toEqual(['completed', 'running'])
+  })
+
+  it.each(['plan', 'planning'])('keeps proposed implementation pending after %s finishes', mode => {
+    const activities: PlanActivity[] = [
+      { toolName: 'todo_write', payload: { todos: [
+        { content: 'Research the design', status: 'completed' },
+        { content: 'Implement after approval', status: 'pending' },
+      ] } },
+      { eventType: 'session_completed', payload: { status: 'success' } },
+    ]
+    expect(executionPlanFromActivities(activities, mode)?.steps.map(step => step.status))
+      .toEqual(['completed', 'pending'])
+    // Reloading the history after selecting another mode uses the recorded mode.
+    activities[1].payload = { ...activities[1].payload, mode }
+    expect(executionPlanFromActivities(activities, 'orchestrator')?.steps[1].status).toBe('pending')
+  })
+
+  it('parses ICA todo_write string items as a pending execution plan', () => {
+    const plan = executionPlanFromActivities([{
+      eventType: 'tool_started',
+      toolName: 'todo_write',
+      payload: {
+        tool_id: 'call_ica_1',
+        parameters: {
+          items: ['Inspecter le workspace', 'Rédiger le plan', 'Lister les risques'],
+        },
+      },
+    }])
+
+    expect(plan?.steps.map(step => [step.title, step.status])).toEqual([
+      ['Inspecter le workspace', 'pending'],
+      ['Rédiger le plan', 'pending'],
+      ['Lister les risques', 'pending'],
+    ])
+  })
+
+  it('parses ICA todo_write structured todos with live step statuses', () => {
+    const plan = executionPlanFromActivities([
+      {
+        eventType: 'tool_started',
+        toolName: 'todo_write',
+        payload: {
+          parameters: {
+            todos: [
+              { id: '1', content: 'Inspecter le workspace', status: 'completed' },
+              { id: '2', content: 'Rédiger le plan', status: 'in_progress' },
+              { id: '3', content: 'Lister les risques', status: 'pending' },
+            ],
+          },
+        },
+      },
+    ])
+
+    expect(plan?.steps.map(step => step.status)).toEqual(['completed', 'running', 'pending'])
+    expect(executionPlanProgress(plan!)).toEqual({ completed: 1, total: 3, percent: 33 })
   })
 })

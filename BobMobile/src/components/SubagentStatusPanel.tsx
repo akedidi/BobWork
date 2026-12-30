@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons'
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native'
-import { colors } from '../theme'
+import { useTheme, useThemedStyles, type ThemeColors } from '../theme'
 
 export interface SubagentActivity {
   eventType: string
@@ -134,6 +134,9 @@ const stateIcon: Record<SubagentState, keyof typeof Ionicons.glyphMap> = {
 }
 
 export function SubagentStatusPanel({ events, t }: { events: SubagentActivity[]; t: Translation }) {
+  const { colors, commonStyles } = useTheme()
+  const styles = useThemedStyles(themedStyles)
+
   const [collapsed, setCollapsed] = useState(false)
   const fallbackName = t('subagentFallback')
   const items = useMemo(() => deriveSubagentStatuses(events, fallbackName), [events, fallbackName])
@@ -155,7 +158,7 @@ export function SubagentStatusPanel({ events, t }: { events: SubagentActivity[];
   </View>
 }
 
-const styles = StyleSheet.create({
+const themedStyles = (colors: ThemeColors) => StyleSheet.create({
   panel: { marginHorizontal: 12, marginTop: 8, borderWidth: 1, borderColor: colors.border, borderRadius: 13, backgroundColor: colors.surface },
   header: { minHeight: 42, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 11 },
   title: { flex: 1, color: colors.text, fontSize: 12, fontWeight: '900' },

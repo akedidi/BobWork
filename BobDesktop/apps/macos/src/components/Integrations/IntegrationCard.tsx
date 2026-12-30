@@ -21,14 +21,14 @@ const MCP_BY_PROVIDER: Record<string, string> = {
 
 function connectLabel(t: (key: string, params?: Record<string, string | number>) => string, integration: IntegrationDef, pending: boolean) {
   if (pending) return t('integrations.connectPending')
-  if (integration.tokenOnly) return t('integrations.connectWithToken')
+  if (integration.tokenOnly) return t('integrations.connectWithApiToken')
   if (integration.oauthProvider === 'microsoft') return t('integrations.connectMicrosoft')
   return t('integrations.connectWith', { name: integration.name })
 }
 
-function authMethodLabel(t: (key: string) => string, authMethod?: string | null) {
+function authMethodLabel(t: (key: string) => string, authMethod?: string | null, tokenOnly?: boolean) {
   if (authMethod === 'ssh') return t('common.ssh')
-  if (authMethod === 'token') return t('common.token')
+  if (authMethod === 'token' || tokenOnly) return t('integrations.apiToken')
   return t('common.oauth')
 }
 
@@ -92,23 +92,23 @@ export function IntegrationCard({
         <div style={{ flex: 1 }}>
           <div style={{ fontWeight: 600, fontSize: 14 }}>{integrationName(integration)}</div>
           <span style={{ fontSize: 11, background: 'var(--bg-hover)', padding: '2px 7px', borderRadius: 99, color: 'var(--text-secondary)' }}>
-            {authMethodLabel(t, info?.authMethod)}
+            {authMethodLabel(t, info?.authMethod, integration.tokenOnly)}
           </span>
         </div>
-        {info?.lastTest?.ok ? <ConnectionOkPastille test={info.lastTest} /> : isConnected ? <span className="status-dot green" /> : null}
+        {isConnected ? (info?.lastTest?.ok ? <ConnectionOkPastille test={info.lastTest} /> : <span className="status-dot green" />) : null}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-        <span className={`plugin-mcp-state ${isConnected ? (info?.lastTest && !info.lastTest.ok ? 'failed' : 'connected') : info?.oauthClientConfigured ? 'configured' : 'untested'}`}>
+        <span className={`plugin-mcp-state ${isConnected ? (info?.lastTest && !info.lastTest.ok ? 'failed' : 'connected') : !integration.tokenOnly && info?.oauthClientConfigured ? 'configured' : 'untested'}`}>
           {isConnected
             ? (info?.lastTest && !info.lastTest.ok ? t('integrations.testFailed') : t('integrations.connected'))
-            : info?.oauthClientConfigured
+            : !integration.tokenOnly && info?.oauthClientConfigured
               ? t('integrations.configured')
               : t('integrations.notConnected')}
         </span>
-        <ConnectionTestBadge test={info?.lastTest} />
+        {isConnected ? <ConnectionTestBadge test={info?.lastTest} /> : null}
       </div>
       <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>{t(integration.descriptionKey)}</p>
-      {info?.lastTest && (
+      {isConnected && info?.lastTest && (
         <p style={{ fontSize: 11.5, color: info.lastTest.ok ? 'var(--text-muted)' : 'var(--danger)', margin: 0 }}>
           {info.lastTest.message}
         </p>
@@ -169,10 +169,10 @@ export function IntegrationCard({
           </>}
 
           {integration.tokenOnly && <>
-            <div style={{ fontSize: 12, fontWeight: 600 }}>{t('integrations.optionPersonalToken')}</div>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>{t('integrations.apiToken')}</div>
             <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: 0, lineHeight: 1.45 }}>{t(integration.tokenHintKey)}</p>
             <label style={fieldLabelStyle}>
-              {t('integrations.accessToken')}
+              {t('integrations.apiToken')}
               <input
                 type="password"
                 value={tokenForm.token}
@@ -202,7 +202,7 @@ export function IntegrationCard({
               onClick={() => void handleConnectWithToken(integration)}
               style={connectButtonStyle}
             >
-              {isConnectingToken ? t('common.connecting') : t('integrations.connectWithToken')}
+              {isConnectingToken ? t('common.connecting') : t('integrations.saveApiToken')}
             </button>
             <button onClick={() => setConnectPanelId(null)} style={ghostButtonStyle}>{t('common.cancel')}</button>
           </>}

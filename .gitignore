@@ -20,6 +20,7 @@ pnpm-debug.log*
 **/src-tauri/target/
 **/src-tauri/tauri.release.conf.json
 BobDesktop/apps/macos/.build/
+**/resources/ica-agno/.venv/
 
 # Secrets
 .env
@@ -33,6 +34,10 @@ BobDesktop/dist-enterprise/
 # Test artifacts
 **/coverage/
 **/.turbo/
+
+# Python bytecode caches
+**/__pycache__/
+*.py[cod]
 
 # Guide build QA dumps / Office lock files
 guide-bob-work/qa/
@@ -73,3 +78,6 @@ BobDesktop/test-artifacts/
 
 # Large document runtime binaries (downloaded via build-document-runtimes.py)
 BobDesktop/apps/macos/src-tauri/resources/shared-runtimes/documents/*.zip
+
+# Local end-to-end failure captures
+BobDesktop/apps/macos/e2e/results/

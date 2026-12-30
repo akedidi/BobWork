@@ -30,6 +30,7 @@ export default function DataSettingsTab(props: any) {
   const [archivesLoading, setArchivesLoading] = useState(true)
   const [archivesError, setArchivesError] = useState<string | null>(null)
   const [deletingAllConversations, setDeletingAllConversations] = useState(false)
+  const [deletingAllArchivedConversations, setDeletingAllArchivedConversations] = useState(false)
 
   const loadArchives = useCallback(async () => {
     setArchivesLoading(true)
@@ -50,6 +51,38 @@ export default function DataSettingsTab(props: any) {
       <Heading title={t('settings.localDataHeading')} description={t('settings.localDataDesc')} />
           <Card title={t('settings.archivedConversationsHeading')}>
             <p className="settings-note">{t('settings.archivedConversationsDesc')}</p>
+            {archivedConversations.length > 0 && <div className="settings-actions" style={{ marginBottom: '1rem' }}>
+              <button
+                type="button"
+                className="danger-btn"
+                disabled={deletingAllArchivedConversations}
+                aria-busy={deletingAllArchivedConversations}
+                onClick={() => {
+                  void (async () => {
+                    const confirmed = await dialog.confirm({
+                      message: t('settings.deleteAllArchivedConversationsConfirm'),
+                      confirmLabel: t('common.delete'),
+                      destructive: true,
+                    })
+                    if (!confirmed) return
+                    setDeletingAllArchivedConversations(true)
+                    try {
+                      for (const conversation of archivedConversations) {
+                        await deleteConversation(conversation.id)
+                      }
+                      setArchivedConversations([])
+                      showTransientStatus(t('settings.deleteAllConversationsDone', { count: archivedConversations.length }))
+                    } catch (error) {
+                      setArchivesError(errorMessage(error, t('settings.archivedConversationDeleteError')))
+                    } finally {
+                      setDeletingAllArchivedConversations(false)
+                    }
+                  })()
+                }}
+              >
+                {deletingAllArchivedConversations ? t('common.loading') : t('settings.deleteAllArchivedConversations')}
+              </button>
+            </div>}
             {archivesLoading && <SectionLoader label={loadingLabel} />}
             {archivesError && <LoadErrorBanner error={archivesError} onRetry={() => void loadArchives()} />}
             {!archivesLoading && !archivesError && archivedConversations.length === 0 && (
