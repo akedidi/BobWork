@@ -8,7 +8,7 @@ For installation, architecture, testing, security, and platform support, see the
 
 Updated 2026-12-30. Bot proactive follow-ups are withdrawn: startup disables their persisted settings and the Bot supervisor is not registered. Explicit user tasks and mobile-delegated work remain separate services. Delegated execution requires Bob Work running on an awake, connected Mac. See the [desktop guide](../../README.md) for limitations.
 
-Source publication on [GitHub.com](https://github.com/akedidi/BobWork) does not change the enterprise updater endpoint documented below or publish signed binaries.
+The [GitHub Releases page](https://github.com/akedidi/BobWork/releases) lists available macOS downloads and their release notes.
 
 ## Local commands
 
@@ -84,14 +84,13 @@ BOB_WORK_CACHE_MAX_GIB=6 pnpm mac:cache:trim
 
 Threshold-based trimming preserves incremental compilation while the cache remains reasonable. Release commands use the stricter clean-build and bundle-certification pipeline documented in the main README.
 
-## Publishing a GitHub Enterprise release (automatic updates)
+## Publishing a macOS release
 
-Shipped builds poll `https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json` (see `scripts/updater-endpoint.mjs`). The sidebar shows an update icon beside **Settings** only when that manifest advertises a newer signed version. Private GHES assets are fetched with a Bearer token when available (`BOBWORK_UPDATER_TOKEN`, GitHub integration / `GH_TOKEN`, or `gh auth token --hostname github.ibm.com`). Override the endpoint with `BOBWORK_UPDATER_ENDPOINT` if releases are mirrored elsewhere.
+GitHub.com release builds poll the public [update feed](https://github.com/akedidi/BobWork/releases/latest/download/latest.json). Internal builds use the [GitHub IBM feed](https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json) and can authenticate to private release assets. A newer signed release displays an update icon beside **Settings**.
 
-To publish when you want users to receive an update (not on every local build):
-
-1. Bump `version` in `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
-2. Commit and push, then create and push the matching tag, for example: `git tag v0.1.11 && git push origin v0.1.11`.
-3. The [Release macOS](../../../.github/workflows/release.yml) workflow signs and certifies the bundle, uploads the DMG, and publishes signed updater artifacts including `latest.json`. It does not perform Apple notarization with the current Personal Team certificate.
+1. Align the version in `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
+2. Push the version commit and its matching tag, or run **Release macOS** manually on the release commit.
+3. The [Release macOS](../../../.github/workflows/release.yml) workflow signs and certifies the bundle, then attaches the DMG, updater archive, signature, and `latest.json` to a draft release.
+4. Review the workflow result and publish the draft once certification succeeds. Builds signed with the current Apple Development identity are distributed without Apple notarization.
 
 The updater replaces only the application bundle. User data under `~/Library/Application Support/com.bobwork.desktop/` (SQLite, settings, backups, plugins) is untouched.

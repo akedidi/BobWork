@@ -91,8 +91,29 @@ fn resolve_updater_token(app: &AppHandle) -> Option<String> {
 
 fn build_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, AppError> {
     let mut builder = app.updater_builder();
-    if let Some(token) = resolve_updater_token(app) {
-        // Private github.ibm.com release assets require an authenticated GET.
+    let endpoints = app
+        .config()
+        .plugins
+        .0
+        .get("updater")
+        .and_then(|config| config.get("endpoints"))
+        .and_then(serde_json::Value::as_array);
+    let token = endpoints
+        .filter(|urls| {
+            !urls.is_empty()
+                && urls.iter().all(|url| {
+                    url.as_str()
+                        .and_then(|value| url::Url::parse(value).ok())
+                        .is_some_and(|parsed| {
+                            parsed.scheme() == "https"
+                                && parsed.host_str() == Some("github.ibm.com")
+                                && parsed.port().is_none()
+                        })
+                })
+        })
+        .and_then(|_| resolve_updater_token(app));
+    if let Some(token) = token {
+        // Only private GitHub IBM requests need credentials.
         builder = builder
             .header("Authorization", format!("Bearer {token}"))
             .map_err(updater_error)?

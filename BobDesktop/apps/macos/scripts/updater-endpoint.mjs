@@ -1,7 +1,7 @@
 /**
  * Single source of truth for the Bob Work Tauri updater endpoint.
  *
- * Production clients poll the GitHub Enterprise releases of the BobWork repo.
+ * Local builds default to GitHub Enterprise. CI uses the publishing repository.
  * CI may override via BOBWORK_UPDATER_ENDPOINT, or derive from
  * GITHUB_SERVER_URL + GITHUB_REPOSITORY when publishing a release.
  */
@@ -22,14 +22,17 @@ export function resolveUpdaterEndpoint({
   return `${server}/${repo}/releases/latest/download/latest.json`
 }
 
-export function isBobWorkGhesUpdaterEndpoint(url) {
+export const PUBLIC_UPDATER_ENDPOINT =
+  'https://github.com/akedidi/BobWork/releases/latest/download/latest.json'
+
+export function isBobWorkUpdaterEndpoint(url) {
   try {
     const parsed = new URL(url)
-    return (
-      parsed.protocol === 'https:'
-      && parsed.hostname === 'github.ibm.com'
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false
+    if (parsed.href.toLowerCase() === PUBLIC_UPDATER_ENDPOINT.toLowerCase()) return true
+
+    return parsed.origin === 'https://github.ibm.com'
       && /\/releases\/latest\/download\/latest\.json$/i.test(parsed.pathname)
-    )
   } catch {
     return false
   }

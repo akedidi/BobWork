@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
-  isBobWorkGhesUpdaterEndpoint,
+  isBobWorkUpdaterEndpoint,
   resolveUpdaterEndpoint,
 } from './updater-endpoint.mjs'
 
@@ -25,9 +25,9 @@ if (!updaterPublicKey) {
 if (!signingIdentity) {
   throw new Error('APPLE_SIGNING_IDENTITY is required for a signed macOS release')
 }
-if (!isBobWorkGhesUpdaterEndpoint(updaterEndpoint)) {
+if (!isBobWorkUpdaterEndpoint(updaterEndpoint)) {
   throw new Error(
-    `Updater endpoint must be a github.ibm.com BobWork release manifest, got ${updaterEndpoint}`,
+    `Updater endpoint must be the public Bob Work or an internal release manifest, got ${updaterEndpoint}`,
   )
 }
 
@@ -39,9 +39,9 @@ const embeddedEndpoints = baseConfig.plugins?.updater?.endpoints ?? []
 if (!embeddedPublicKey || embeddedPublicKey !== updaterPublicKey) {
   throw new Error('TAURI_UPDATER_PUBLIC_KEY must match the key embedded in tauri.conf.json')
 }
-if (!embeddedEndpoints.some(isBobWorkGhesUpdaterEndpoint)) {
+if (!embeddedEndpoints.some(isBobWorkUpdaterEndpoint)) {
   throw new Error(
-    'tauri.conf.json must include a github.ibm.com BobWork releases/latest/download/latest.json endpoint',
+    'tauri.conf.json must include a supported Bob Work release manifest',
   )
 }
 

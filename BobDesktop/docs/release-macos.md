@@ -2,8 +2,8 @@
 
 La publication est automatisée par `.github/workflows/release.yml`. Un tag
 `vX.Y.Z` construit l’application, la signe avec le certificat Apple fourni,
-publie le DMG et génère `latest.json` avec les archives signées pour l’updater
-Tauri.
+joint le DMG et `latest.json` à un brouillon GitHub, avec les archives signées
+pour l’updater Tauri.
 
 ## Modèle de distribution actuel
 
@@ -23,7 +23,7 @@ En pratique :
   lancement ou le remplacement d’une application Apple Development. Ce point
   ne peut pas être contourné par l’updater et doit être validé sur les Macs IBM.
 
-## Configuration GitHub Enterprise Actions
+## Configuration GitHub Actions
 
 Secrets :
 
@@ -57,23 +57,21 @@ diffèrent.
 ## Publier une version
 
 1. Aligner la version dans `apps/macos/package.json`, `src-tauri/Cargo.toml` et
-   `src-tauri/tauri.conf.json`.
+   `src-tauri/Cargo.lock` et `src-tauri/tauri.conf.json`.
 2. Exécuter `pnpm --dir BobDesktop --filter macos run verify`.
-3. Committer et pousser les sources de la version.
-4. Créer et pousser le tag correspondant, par exemple `v0.2.0`.
-5. Vérifier la release GitHub Enterprise et
-   `https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json`.
+3. Commiter et pousser les sources de la version.
+4. Pousser le tag correspondant ou lancer **Release macOS** sur le commit.
+5. Vérifier le résultat du workflow et les pièces jointes du brouillon, puis publier la release.
 
-L’application poll ce manifeste (configuré dans `tauri.conf.json` et
-`scripts/updater-endpoint.mjs`). Comme le dépôt GHES est privé, la détection /
-le téléchargement utilisent un jeton Bearer lorsqu’il est disponible
+Les builds publics utilisent le [manifeste GitHub.com](https://github.com/akedidi/BobWork/releases/latest/download/latest.json).
+Les builds internes utilisent le [manifeste GitHub IBM](https://github.ibm.com/AKedidi/BobWork/releases/latest/download/latest.json)
+et envoient un jeton Bearer au dépôt privé lorsqu’il est disponible
 (`BOBWORK_UPDATER_TOKEN`, `GH_TOKEN`/`GITHUB_TOKEN`, intégration GitHub Bob Work,
 ou `gh auth token --hostname github.ibm.com`).
 
-Le manifeste et les archives de release doivent être accessibles aux clients
-installés avec ce jeton. Si la politique du dépôt exige une authentification
-interactive sans jeton machine, il faut publier les artefacts sur un endpoint
-interne approuvé, puis reporter cette URL via `BOBWORK_UPDATER_ENDPOINT`.
+Pour les builds internes, le manifeste et les archives doivent être accessibles
+avec ce jeton. `BOBWORK_UPDATER_ENDPOINT` permet de choisir un autre flux
+`latest.json` hébergé sur GitHub IBM lors de la construction.
 
 Le workflow contrôle la signature Apple, l’absence d’identité ad hoc instable,
 la version de `latest.json`, les URLs et la présence des signatures updater. Il

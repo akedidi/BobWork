@@ -1,6 +1,6 @@
 # Bob Work Desktop
 
-**Version:** 0.1.10
+**Source version** 0.1.11
 
 **Status:** functional local desktop application for macOS
 
@@ -16,7 +16,7 @@ The current sources include Bob Shell/ICA execution, explicit task permissions, 
 
 Bot proactive follow-ups have been withdrawn. Startup disables persisted Bot background settings, reminders, notifications, and job watch, pauses Bot agents/responsibilities, and does not register the Bot supervisor or event listeners. Existing conversations remain available in storage. Older Bot design documents describe historical functionality.
 
-The source repository is now published on GitHub.com. The configured signed updater and enterprise release instructions still target GitHub IBM; this source publication does not create a binary release or migrate automatic updates.
+Public macOS downloads are available from [GitHub Releases](https://github.com/akedidi/BobWork/releases). Signed builds produced on GitHub.com use the public update feed. Internal builds use the GitHub IBM feed.
 
 ## Contents
 
@@ -579,7 +579,7 @@ pnpm mac:smoke:bob
 | Workflow | Trigger | Responsibility |
 |---|---|---|
 | [verify.yml](../.github/workflows/verify.yml) | Push and pull request | TypeScript verification, Rust tests, clean certified Release application, E2E-symbol checks |
-| [release.yml](../.github/workflows/release.yml) | Release workflow | Clean build, Apple signing, bundle certification, and signed updater artifacts |
+| [release.yml](../.github/workflows/release.yml) | Version tag or manual run | Builds, signs, and certifies the macOS package, then leaves its assets in a draft for publication |
 | [smoke-bob-shell.yml](../.github/workflows/smoke-bob-shell.yml) | Tag or manual run | Install Bob Shell and execute a real authenticated smoke test |
 
 The primary runner is `macos-latest`.

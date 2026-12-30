@@ -1,6 +1,9 @@
 # Bob Work
 
-Bob Work brings the macOS desktop application and its mobile client together in one repository. The directory containing the clone is not an additional repository level: `BobDesktop/`, `BobMobile/`, and this README are versioned directly at the Git root.
+Bob Work brings the macOS desktop application and its mobile client together in one repository.
+
+- macOS downloads and version history are on [GitHub Releases](https://github.com/akedidi/BobWork/releases).
+- The [BobMobile guide](BobMobile/README.md) covers building the iOS and Android client from source.
 
 ## Repository layout
 
@@ -104,7 +107,7 @@ pnpm install
 pnpm dev
 ```
 
-Main requirements: macOS 12+, Node.js 22, pnpm 10, stable Rust, and IBM Bob Shell available on `PATH`.
+Main requirements: macOS 12+, Node.js 24.21 or newer, pnpm 10, stable Rust, and IBM Bob Shell available on `PATH`.
 
 ### BobMobile
 
@@ -114,7 +117,7 @@ npm install
 npm start
 ```
 
-Then open Bob Work on the Mac, enable **Settings → Remote Control**, and use the secure link in BobMobile.
+For the independent workspace, open **This iPhone** and configure IBM model access in account settings. To use the Mac workspace, open Bob Work on the Mac, enable **Settings → Remote Control**, and use the secure link in BobMobile.
 
 ## Verification commands
 

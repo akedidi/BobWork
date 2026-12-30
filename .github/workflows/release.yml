@@ -31,7 +31,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: BobDesktop/.nvmrc
           cache: pnpm
           cache-dependency-path: BobDesktop/pnpm-lock.yaml
 
@@ -91,7 +91,7 @@ jobs:
         working-directory: BobDesktop/apps/macos
         env:
           TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
-          # Derive the client updater endpoint from this GHES repository's releases.
+          # Derive the client updater endpoint from the publishing repository's releases.
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: node scripts/create-release-config.mjs
@@ -119,7 +119,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: Bob Work v__VERSION__
           releaseBody: Apple-signed macOS release with cryptographically signed automatic updates. This Personal Team build is not Apple-notarized.
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
           uploadUpdaterSignatures: true

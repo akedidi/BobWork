@@ -2,7 +2,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
-  isBobWorkGhesUpdaterEndpoint,
+  isBobWorkUpdaterEndpoint,
   resolveUpdaterEndpoint,
 } from './updater-endpoint.mjs'
 
@@ -13,12 +13,12 @@ const base = readJson('tauri.conf.json')
 const updater = base.plugins?.updater
 
 if (!updater?.pubkey?.trim()) throw new Error('The production updater public key is empty')
-if (!updater.endpoints?.some(isBobWorkGhesUpdaterEndpoint)) {
+if (!updater.endpoints?.some(isBobWorkUpdaterEndpoint)) {
   throw new Error(
-    'The production updater endpoint must target github.ibm.com BobWork releases/latest/download/latest.json',
+    'The production updater endpoint must target a supported Bob Work release manifest',
   )
 }
-if (!isBobWorkGhesUpdaterEndpoint(expectedEndpoint)) {
+if (!isBobWorkUpdaterEndpoint(expectedEndpoint)) {
   throw new Error(`Resolved updater endpoint is invalid: ${expectedEndpoint}`)
 }
 
@@ -32,8 +32,8 @@ if (existsSync(releasePath)) {
     throw new Error('The release config must create signed updater artifacts')
   }
   const releaseEndpoints = release.plugins?.updater?.endpoints ?? []
-  if (!releaseEndpoints.every(isBobWorkGhesUpdaterEndpoint)) {
-    throw new Error('Release updater endpoints must target github.ibm.com BobWork releases')
+  if (releaseEndpoints.length !== 1 || releaseEndpoints[0] !== expectedEndpoint) {
+    throw new Error('The signed release must use the resolved updater endpoint')
   }
 }
 

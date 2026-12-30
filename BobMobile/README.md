@@ -4,6 +4,8 @@ BobMobile is the iOS and Android client for Bob Work. It can control Bob Shell o
 
 In remote mode, the desktop remains the source of truth for conversations, projects, plugins, and permissions. The independent mobile workspace has its own conversations and files on the phone; it does not synchronize them with the Mac.
 
+The mobile client is built separately from the macOS download. The [build instructions](#installation-and-development-from-scratch) cover iOS and Android, and the [iOS packaging instructions](#clean-ios-releases) explain device signing.
+
 ## Mobile workspace — iPhone first
 
 The app opens directly in a conversation. Use the **Bob** workspace menu to choose **This iPhone** or **Bob Desktop**. Open the sidebar account settings to enter an IBM Bob API key, then save. **Test model access** makes an actual model request; a successful profile lookup alone is never displayed as a working model connection. Standard inference charges apply. Team and instance are detected from the account, or can be selected by entering their IDs.
@@ -160,7 +162,7 @@ If you are setting up your macOS computer completely from scratch to build the m
    From the Git root:
 
    ```bash
-   git clone git@github.ibm.com:AKedidi/BobWork.git
+   git clone https://github.com/akedidi/BobWork.git
    cd BobWork/BobMobile
    npm install
 
