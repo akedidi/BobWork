@@ -106,7 +106,8 @@ jobs:
       - name: Invalidate stale Rust and Release outputs
         run: pnpm --dir BobDesktop --filter macos run release:prepare
 
-      - name: Build, sign and publish
+      - name: Build, sign and stage release
+        id: stage
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -173,30 +174,48 @@ jobs:
           shasum -a 256 "$DMG" | tee release-evidence/dmg-sha256.txt
 
       - name: Verify updater manifest and signed artifact pairing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.stage.outputs.releaseId }}
         run: |
           set -euo pipefail
-          LATEST="$(find release-evidence/assets -maxdepth 1 -name 'latest.json' -print -quit)"
-          if [[ -z "$LATEST" ]]; then
-            echo "latest.json not found" >&2
-            exit 1
-          fi
+          LATEST="release-evidence/assets/latest.json"
+          DOWNLOAD_ASSETS="$(mktemp)"
+          gh api --hostname "${GITHUB_SERVER_URL#https://}" \
+            "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" > "$DOWNLOAD_ASSETS"
           jq -e --arg version "$RELEASE_VERSION" '.version == $version' "$LATEST" >/dev/null
-          jq -e '.platforms | to_entries | length > 0' "$LATEST" >/dev/null
-          jq -e '.platforms | to_entries | all(.value.url | startswith("https://"))' "$LATEST" >/dev/null
-          jq -e '.platforms | to_entries | all(.value.signature | type == "string" and length > 20)' "$LATEST" >/dev/null
+          jq -e '.platforms | to_entries | length > 0 and all(.value.signature | type == "string" and length > 20)' "$LATEST" >/dev/null
+          ASSET_API="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/"
           while IFS=$'\t' read -r target url signature; do
-            ARCHIVE="release-evidence/assets/$(basename "${url%%\?*}")"
-            if [[ ! -f "$ARCHIVE" ]]; then
-              curl --fail --location --retry 3 "$url" --output "$ARCHIVE"
+            ASSET_ID="${url#"$ASSET_API"}"
+            if [[ ! "$ASSET_ID" =~ ^[0-9]+$ ]]; then
+              echo "Unexpected updater URL for $target: $url" >&2
+              exit 1
             fi
-            SIG_FILE="${ARCHIVE}.sig"
-            if [[ -f "$SIG_FILE" ]]; then
-              diff -u <(printf '%s' "$signature") <(tr -d '\r\n' < "$SIG_FILE")
-            fi
+            NAME="$(jq -er --argjson id "$ASSET_ID" '.[] | select(.id == $id) | .name' "$DOWNLOAD_ASSETS")"
+            ARCHIVE="release-evidence/assets/$NAME"
+            diff -u <(printf '%s' "$signature") <(tr -d '\r\n' < "${ARCHIVE}.sig")
             shasum -a 256 "$ARCHIVE" | tee -a release-evidence/updater-sha256.txt
-            printf '%s\t%s\n' "$target" "$url" | tee -a release-evidence/updater-platforms.txt
           done < <(jq -r '.platforms | to_entries[] | [.key, .value.url, .value.signature] | @tsv' "$LATEST")
-          cp "$LATEST" release-evidence/latest-verified.json
+
+          # The public updater downloads from release URLs without GitHub credentials.
+          if [[ "$GITHUB_SERVER_URL" == "https://github.com" ]]; then
+            jq --arg base "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/" \
+              --slurpfile assets "$DOWNLOAD_ASSETS" '
+                .platforms |= map_values(
+                  (.url | split("/") | last | tonumber) as $id
+                  | ($assets[0][] | select(.id == $id) | .name) as $name
+                  | .url = ($base + ($name | @uri))
+                )
+              ' "$LATEST" > release-evidence/latest-verified.json
+            cp release-evidence/latest-verified.json "$LATEST"
+            gh release upload "$RELEASE_TAG" "$LATEST" --clobber
+          else
+            cp "$LATEST" release-evidence/latest-verified.json
+          fi
+          jq -r '.platforms | to_entries[] | [.key, .value.url] | @tsv' \
+            release-evidence/latest-verified.json > release-evidence/updater-platforms.txt
 
       - name: Upload release certification evidence
         if: always()
