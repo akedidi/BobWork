@@ -215,7 +215,10 @@ The release routine removes project-local Expo and Xcode outputs, completely reg
 
 ## Tests
 
+Generate the iOS project before running the localization test so it can inspect the native permission strings.
+
 ```bash
+npx expo prebuild --platform ios --no-install
 npm run typecheck
 npm run test:i18n
 npm run test:markdown

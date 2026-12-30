@@ -144,6 +144,14 @@ bob --version
 The lockfile is authoritative. Use plain `pnpm install` only when intentionally
 changing dependencies and committing the resulting lockfile update.
 
+### 5. Prepare the bundled document runtimes
+
+From `BobDesktop/`, download the pinned, checksum-verified LaTeX and Pandoc runtimes before building the app or running Rust tests.
+
+```bash
+python3 apps/macos/scripts/build-document-runtimes.py
+```
+
 ### 6. Optional local configuration
 
 ```bash

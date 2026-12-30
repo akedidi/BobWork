@@ -103,7 +103,8 @@ External dependencies that cannot be managed safely remain detectable and docume
 
 ```bash
 cd BobDesktop
-pnpm install
+pnpm install --frozen-lockfile
+python3 apps/macos/scripts/build-document-runtimes.py
 pnpm dev
 ```
 
@@ -113,7 +114,7 @@ Main requirements: macOS 12+, Node.js 24.21 or newer, pnpm 10, stable Rust, and 
 
 ```bash
 cd BobMobile
-npm install
+npm ci
 npm start
 ```
 
@@ -130,6 +131,7 @@ pnpm mac:test:rust
 # Mobile
 cd ../BobMobile
 npm run typecheck
+npx expo prebuild --platform ios --no-install
 npm run test:i18n
 npm run test:visualization
 npm run test:maps

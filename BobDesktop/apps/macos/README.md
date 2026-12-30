@@ -16,6 +16,7 @@ Run these commands from `BobDesktop/`:
 
 ```bash
 pnpm install --frozen-lockfile # install workspace dependencies
+python3 apps/macos/scripts/build-document-runtimes.py # prepare the bundled document engines
 pnpm dev                     # start Tauri development mode
 pnpm mac:release             # clean, build, and certify the Release app
 pnpm mac:release:adhoc       # clean Release + stable ad-hoc sign → /Applications/Bob Work.app
