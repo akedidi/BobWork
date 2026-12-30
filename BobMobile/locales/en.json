@@ -1,8 +1,10 @@
 {
-  "NSCameraUsageDescription": "Allow Bob Mobile to take photos that you choose to attach to a prompt.",
-  "NSFaceIDUsageDescription": "Allow Bob Mobile to use Face ID to protect your connection token.",
-  "NSMicrophoneUsageDescription": "Allow Bob Mobile to record voice prompts that you choose to send to Bob Work.",
-  "NSPhotoLibraryUsageDescription": "Allow Bob Mobile to select images that you choose to attach to a prompt.",
-  "NSSpeechRecognitionUsageDescription": "Bob Mobile uses speech recognition only when you dictate a message. Recognition runs on the device when available.",
-  "NSLocalNetworkUsageDescription": "Bob Mobile connects to the Bob Desktop computer you choose on your local network."
+  "ios": {
+    "NSCameraUsageDescription": "Allow Bob Mobile to take photos that you choose to attach to a prompt.",
+    "NSFaceIDUsageDescription": "Allow Bob Mobile to use Face ID to protect your connection token.",
+    "NSMicrophoneUsageDescription": "Allow Bob Mobile to record voice prompts that you choose to send to Bob Work.",
+    "NSPhotoLibraryUsageDescription": "Allow Bob Mobile to select images that you choose to attach to a prompt.",
+    "NSSpeechRecognitionUsageDescription": "Bob Mobile uses speech recognition only when you dictate a message. Recognition runs on the device when available.",
+    "NSLocalNetworkUsageDescription": "Bob Mobile connects to the Bob Desktop computer you choose on your local network."
+  }
 }

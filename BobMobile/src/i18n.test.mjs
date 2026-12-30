@@ -39,9 +39,12 @@ test('screens do not bypass the selected language for dates and times', () => {
   }
 })
 
-test('native permission labels contain the same keys in all three languages', () => {
+test('iOS permission labels contain the same keys in all three languages', () => {
   const root = path.resolve(import.meta.dirname, '..')
-  const localeObjects = languages.map(language => JSON.parse(fs.readFileSync(path.join(root, 'locales', `${language}.json`), 'utf8')))
+  const localeObjects = languages.map(language => {
+    const localeFile = path.join(root, 'locales', `${language}.json`)
+    return JSON.parse(fs.readFileSync(localeFile, 'utf8')).ios
+  })
   const keys = Object.keys(localeObjects[0]).sort()
   for (const values of localeObjects) {
     assert.deepEqual(Object.keys(values).sort(), keys)
